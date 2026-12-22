@@ -407,6 +407,29 @@ def connection_policy() -> dict[str, list[str]]:
     }
 
 
+# SQLGlot's dialects by the products that speak them. The first group is what the connector infers from
+# an engine's name; a dialect SQLGlot adds later still appears, under its own name.
+_INFERRED_DIALECTS = {
+    "bigquery": "BigQuery", "clickhouse": "ClickHouse", "databricks": "Databricks", "doris": "Apache Doris", "dremio": "Dremio",
+    "duckdb": "DuckDB", "exasol": "Exasol", "hive": "Apache Hive", "mysql": "MySQL, MariaDB", "oracle": "Oracle",
+    "postgres": "PostgreSQL", "presto": "Presto", "redshift": "Amazon Redshift", "singlestore": "SingleStore",
+    "snowflake": "Snowflake", "spark": "Apache Spark", "sqlite": "SQLite", "starrocks": "StarRocks", "teradata": "Teradata",
+    "trino": "Trino", "tsql": "SQL Server, Sybase, Virtuoso",
+}
+_OTHER_DIALECTS = {
+    "athena": "Amazon Athena", "drill": "Apache Drill", "druid": "Apache Druid", "dune": "Dune", "fabric": "Microsoft Fabric",
+    "materialize": "Materialize", "risingwave": "RisingWave", "spark2": "Apache Spark 2",
+}
+_NOT_SQL = {"", "dax", "prql", "solr", "tableau"}
+
+
+def dialects() -> list[dict[str, Any]]:
+    """The dialects the installed SQLGlot has, for the override list."""
+    installed = {name.lower() for name in sqlglot.dialects.DIALECTS} - _NOT_SQL
+    labels = _INFERRED_DIALECTS | _OTHER_DIALECTS
+    return sorted(({"name": n, "label": labels.get(n, n), "inferred": n in _INFERRED_DIALECTS} for n in installed), key=lambda d: d["label"].casefold())
+
+
 def api_env(_: dict[str, Any]) -> dict[str, Any]:
     dsns = dsn_catalog()
     default = next((d["name"] for d in dsns if d["name"].casefold() == "localvirtuoso"), dsns[0]["name"] if dsns else "")
@@ -415,6 +438,7 @@ def api_env(_: dict[str, Any]) -> dict[str, Any]:
         "dsns": dsns,
         "drivers": sorted(set(pyodbc.drivers())),
         "policy": connection_policy(),
+        "dialects": dialects(),
         "storedCredential": stored_credential_available(),
         "rdfDestinations": designated_destinations(dsns),
         "defaults": {

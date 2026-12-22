@@ -26,6 +26,7 @@ env = rec["env"]
 env["driverManager"].pop("pyodbc_file", None)
 env["dsns"] = [{"name": DSN, "driver": "OpenLink Virtuoso ODBC Driver (Unicode)", "scope": "user", "address": "localhost:1111", "local": True, "virtuoso": True}]
 env["drivers"] = ["OpenLink Virtuoso ODBC Driver (Unicode)"]
+env.setdefault("dialects", [])
 env["policy"] = {"allowedDrivers": env["drivers"], "filedsnDirs": [], "dsnAttributes": ["WideAsUTF16"]}
 env["storedCredential"] = False
 env["defaults"].update({"dsn": DSN, "useStored": False})

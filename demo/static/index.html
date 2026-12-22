@@ -194,7 +194,8 @@
       <div class="hint">The catalog (qualifier) the tree opens first; the others are listed beside it. Needed only when the DSN has no default.</div>
 
       <label for="dialect">SQL dialect override <span class="sub">(optional)</span></label>
-      <input type="text" id="dialect" placeholder="inferred from the engine" autocomplete="off">
+      <select id="dialect"></select>
+      <div class="hint">Leave on Automatic unless the engine is not recognised, or it speaks another product's SQL.</div>
 
       <label>Connection URL <span class="sub">(what the connector receives)</span></label>
       <div class="url"><code id="urlPreview"></code></div>
@@ -373,8 +374,9 @@ const form = () => ({
   dsn: $("dsn").value, filedsn: $("filedsn").value.trim(), driver: $("driver").value,
   attributes: $("attributes").value, user: $("user").value.trim(),
   useStored: $("credStored").checked && !$("credStored").disabled, password: $("password").value,
-  dialect: $("dialect").value.trim(),
+  dialect: $("dialect").value,
 });
+const AUTO_DIALECT = "Automatic (from the engine)";
 const dsnEntry = () => (S.env.dsns || []).find((d) => d.name === $("dsn").value);
 
 function updateForm() {
@@ -411,7 +413,7 @@ function applyForm(v) {
   if (v.dsn) $("dsn").value = v.dsn;
   $("filedsn").value = v.filedsn || ""; if (v.driver) $("driver").value = v.driver;
   $("attributes").value = v.attributes || ""; $("user").value = v.user || "";
-  $("catalog").value = v.catalog || ""; $("dialect").value = v.dialect || "";
+  $("catalog").value = v.catalog || ""; $("dialect").value = v.dialect || ""; if ($("dialect").selectedIndex < 0) $("dialect").value = "";
   updateForm();   // re-evaluate whether the stored credential is allowed for the restored source, before choosing
   ($("credStored").disabled ? $("credTyped") : (v.useStored ? $("credStored") : $("credTyped"))).checked = true;
   $("password").value = "";
@@ -432,6 +434,7 @@ async function connect() {
     S.tree = (info.catalogs.length ? info.catalogs : [""]).map((name) => ({ name, open: false, schemas: null, loading: false, error: "" }));
     $("connBox").open = false; $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
+    if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
     $("emptyState").hidden = true; $("treeCard").hidden = false; for (const id of ["fCatalog", "fSchema", "fObject"]) $(id).value = "";
     fill($("tableDetail"), el("div", { class: "empty" }, "Open a schema in the tree and pick a table, view or procedure."));
     $("sqlDialectNote").textContent = `(dialect ${info.dialect}${info.dialect === "tsql" ? ": TOP n, not LIMIT" : ""})`;
@@ -835,6 +838,9 @@ async function boot() {
     dm.name === "iODBC" ? el("span", { class: "badge " + (dm.app_unicode_type ? "ok" : "bad"), title: "iODBC driver-manager setting for the application's wide-character type" }, "ODBC_APP_UNICODE_TYPE=" + (dm.app_unicode_type || "unset")) : null);
   const groups = [["Local (localhost)", (d) => d.local], ["Virtuoso", (d) => !d.local && d.virtuoso], ["Other", (d) => !d.local && !d.virtuoso]];
   fill($("dsn"), ...groups.map(([label, test]) => { const items = S.env.dsns.filter(test); return items.length ? el("optgroup", { label }, ...items.map((d) => el("option", { value: d.name }, `${d.name} · ${d.scope === "?" ? "?" : d.scope}`))) : null; }));
+  const dialectGroup = (label, inferred) => el("optgroup", { label }, ...(S.env.dialects || []).filter((d) => d.inferred === inferred)
+    .map((d) => el("option", { value: d.name }, d.label.toLowerCase() === d.name ? d.label : `${d.label} (${d.name})`)));
+  fill($("dialect"), el("option", { value: "" }, AUTO_DIALECT), dialectGroup("Recognised engines", true), dialectGroup("Others", false));
   // The connector enforces the policy; the page only says what is approved before you try.
   const policy = S.env.policy, approved = new Set(policy.allowedDrivers.map((d) => d.toLowerCase()));
   $("driver").replaceChildren(...S.env.drivers.map((d) => el("option", { value: d }, approved.has(d.toLowerCase()) ? d : `${d} (not approved)`)));
@@ -860,7 +866,7 @@ document.addEventListener("change", (e) => {
     // Catalog, schemas, user and password belong to the previous source: never carry them to another server.
     const d = dsnEntry(), localVirtuoso = !!(d && d.local && d.virtuoso);
     $("catalog").value = localVirtuoso ? S.defaults.catalog : ""; $("user").value = localVirtuoso ? S.defaults.user : "";
-    $("password").value = "";
+    $("password").value = ""; $("dialect").value = ""; $("dialect").options[0].textContent = AUTO_DIALECT;
     updateForm();
     if (localVirtuoso && S.defaults.useStored && !$("credStored").disabled) $("credStored").checked = true;
   }

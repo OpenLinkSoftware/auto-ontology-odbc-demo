@@ -262,3 +262,13 @@ def test_browsing_before_connecting_says_so(monkeypatch: pytest.MonkeyPatch) -> 
         server.api_schemas({"catalog": ""})
     with pytest.raises(server.ApiError, match="Connect first"):
         server.api_connect({"fromTree": True})
+
+
+def test_every_dialect_offered_is_one_the_connector_and_sqlglot_know() -> None:
+    from auto_ontology.connectors.odbc import _DBMS_DIALECTS
+
+    offered = {d["name"]: d for d in server.dialects()}
+    for name in offered:
+        server.sqlglot.parse_one("SELECT 1", read=name)
+    assert {name for name, d in offered.items() if d["inferred"]} == {dialect for _, dialect in _DBMS_DIALECTS}
+    assert not server._NOT_SQL & set(offered)
