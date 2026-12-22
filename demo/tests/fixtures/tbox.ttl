@@ -1,0 +1,455 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix aowl: <http://bblfish.net/work/atom-owl/2006-06-06/> .
+@prefix virtrdf: <http://www.openlinksw.com/schemas/virtrdf#> .
+@prefix gql: <http://www.openlinksw.com/schemas/graphql#> .
+@prefix odbcdemo: <http://localhost/schemas/odbcdemo/> .
+
+odbcdemo: a owl:Ontology .
+
+# Demo.demo.Customers
+
+gql:Customers gql:type gql:Array;
+  gql:rdfClass odbcdemo:Customers .
+
+gql:CustomersObject gql:type gql:Object;
+  gql:rdfClass odbcdemo:Customers .
+
+odbcdemo:Customers a rdfs:Class ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:Customers ;
+  rdfs:label "Demo.demo.Customers" .
+
+odbcdemo:customerid a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:customerid ;
+  rdfs:label "CustomerID" .
+
+odbcdemo:companyname a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:companyname ;
+  rdfs:label "CompanyName" .
+
+odbcdemo:contactname a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:contactname ;
+  rdfs:label "ContactName" .
+
+odbcdemo:contacttitle a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:contacttitle ;
+  rdfs:label "ContactTitle" .
+
+odbcdemo:address a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:address ;
+  rdfs:label "Address" .
+
+odbcdemo:city a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:city ;
+  rdfs:label "City" .
+
+odbcdemo:region a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:region ;
+  rdfs:label "Region" .
+
+odbcdemo:postalcode a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:postalcode ;
+  rdfs:label "PostalCode" .
+
+odbcdemo:country a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:country ;
+  rdfs:label "Country" .
+
+odbcdemo:countrycode a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:countrycode ;
+  rdfs:label "CountryCode" .
+
+odbcdemo:phone a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:phone ;
+  rdfs:label "Phone" .
+
+odbcdemo:fax a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:fax ;
+  rdfs:label "Fax" .
+
+odbcdemo:customers_of a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Customers ;
+  rdfs:range odbcdemo:Orders ;
+  rdfs:label "Relation to Demo.demo.Orders" ;
+  gql:field gql:customers_of ;
+  gql:type gql:Array ;
+  rdfs:isDefinedBy odbcdemo: .
+
+
+# Demo.demo.Orders
+
+gql:Orders gql:type gql:Array;
+  gql:rdfClass odbcdemo:Orders .
+
+gql:OrdersObject gql:type gql:Object;
+  gql:rdfClass odbcdemo:Orders .
+
+odbcdemo:Orders a rdfs:Class ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:Orders ;
+  rdfs:label "Demo.demo.Orders" .
+
+odbcdemo:orderid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:orderid ;
+  rdfs:label "OrderID" .
+
+odbcdemo:customerid a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:customerid ;
+  rdfs:label "CustomerID" .
+
+odbcdemo:employeeid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:employeeid ;
+  rdfs:label "EmployeeID" .
+
+odbcdemo:orderdate a owl:DatatypeProperty ;
+  rdfs:range xsd:dateTime ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:orderdate ;
+  rdfs:label "OrderDate" .
+
+odbcdemo:requireddate a owl:DatatypeProperty ;
+  rdfs:range xsd:date ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:requireddate ;
+  rdfs:label "RequiredDate" .
+
+odbcdemo:shippeddate a owl:DatatypeProperty ;
+  rdfs:range xsd:dateTime ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shippeddate ;
+  rdfs:label "ShippedDate" .
+
+odbcdemo:shipvia a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipvia ;
+  rdfs:label "ShipVia" .
+
+odbcdemo:freight a owl:DatatypeProperty ;
+  rdfs:range xsd:numeric ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:freight ;
+  rdfs:label "Freight" .
+
+odbcdemo:shipname a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipname ;
+  rdfs:label "ShipName" .
+
+odbcdemo:shipaddress a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipaddress ;
+  rdfs:label "ShipAddress" .
+
+odbcdemo:shipcity a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipcity ;
+  rdfs:label "ShipCity" .
+
+odbcdemo:shipregion a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipregion ;
+  rdfs:label "ShipRegion" .
+
+odbcdemo:shippostalcode a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shippostalcode ;
+  rdfs:label "ShipPostalCode" .
+
+odbcdemo:shipcountry a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipcountry ;
+  rdfs:label "ShipCountry" .
+
+odbcdemo:shipcountrycode a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:shipcountrycode ;
+  rdfs:label "ShipCountryCode" .
+
+odbcdemo:has_customers a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:range odbcdemo:Customers ;
+  rdfs:label "Relation to Demo.demo.Customers" ;
+  gql:field gql:has_customers ;
+  gql:type gql:Object ;
+  rdfs:isDefinedBy odbcdemo: .
+
+odbcdemo:orders_of a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Orders ;
+  rdfs:range odbcdemo:Order_Details ;
+  rdfs:label "Relation to Demo.demo.Order_Details" ;
+  gql:field gql:orders_of ;
+  gql:type gql:Array ;
+  rdfs:isDefinedBy odbcdemo: .
+
+
+# Demo.demo.Order_Details
+
+gql:Order_Details gql:type gql:Array;
+  gql:rdfClass odbcdemo:Order_Details .
+
+gql:Order_DetailsObject gql:type gql:Object;
+  gql:rdfClass odbcdemo:Order_Details .
+
+odbcdemo:Order_Details a rdfs:Class ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:Order_Details ;
+  rdfs:label "Demo.demo.Order_Details" .
+
+odbcdemo:orderid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:orderid ;
+  rdfs:label "OrderID" .
+
+odbcdemo:productid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:productid ;
+  rdfs:label "ProductID" .
+
+odbcdemo:unitprice a owl:DatatypeProperty ;
+  rdfs:range xsd:numeric ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:unitprice ;
+  rdfs:label "UnitPrice" .
+
+odbcdemo:quantity a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:quantity ;
+  rdfs:label "Quantity" .
+
+odbcdemo:discount a owl:DatatypeProperty ;
+  rdfs:range xsd:float ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:discount ;
+  rdfs:label "Discount" .
+
+odbcdemo:has_orders a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:range odbcdemo:Orders ;
+  rdfs:label "Relation to Demo.demo.Orders" ;
+  gql:field gql:has_orders ;
+  gql:type gql:Object ;
+  rdfs:isDefinedBy odbcdemo: .
+
+odbcdemo:has_products a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Order_Details ;
+  rdfs:range odbcdemo:Products ;
+  rdfs:label "Relation to Demo.demo.Products" ;
+  gql:field gql:has_products ;
+  gql:type gql:Object ;
+  rdfs:isDefinedBy odbcdemo: .
+
+
+# Demo.demo.Products
+
+gql:Products gql:type gql:Array;
+  gql:rdfClass odbcdemo:Products .
+
+gql:ProductsObject gql:type gql:Object;
+  gql:rdfClass odbcdemo:Products .
+
+odbcdemo:Products a rdfs:Class ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:Products ;
+  rdfs:label "Demo.demo.Products" .
+
+odbcdemo:productid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:productid ;
+  rdfs:label "ProductID" .
+
+odbcdemo:productname a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:productname ;
+  rdfs:label "ProductName" .
+
+odbcdemo:supplierid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:supplierid ;
+  rdfs:label "SupplierID" .
+
+odbcdemo:categoryid a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:categoryid ;
+  rdfs:label "CategoryID" .
+
+odbcdemo:quantityperunit a owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:quantityperunit ;
+  rdfs:label "QuantityPerUnit" .
+
+odbcdemo:unitprice a owl:DatatypeProperty ;
+  rdfs:range xsd:numeric ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:unitprice ;
+  rdfs:label "UnitPrice" .
+
+odbcdemo:unitsinstock a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:unitsinstock ;
+  rdfs:label "UnitsInStock" .
+
+odbcdemo:unitsonorder a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:unitsonorder ;
+  rdfs:label "UnitsOnOrder" .
+
+odbcdemo:reorderlevel a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:reorderlevel ;
+  rdfs:label "ReorderLevel" .
+
+odbcdemo:discontinued a owl:DatatypeProperty ;
+  rdfs:range xsd:int ;
+  gql:type gql:Scalar ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:isDefinedBy odbcdemo: ;
+  gql:field gql:discontinued ;
+  rdfs:label "Discontinued" .
+
+odbcdemo:products_of a owl:ObjectProperty ;
+  rdfs:domain odbcdemo:Products ;
+  rdfs:range odbcdemo:Order_Details ;
+  rdfs:label "Relation to Demo.demo.Order_Details" ;
+  gql:field gql:products_of ;
+  gql:type gql:Array ;
+  rdfs:isDefinedBy odbcdemo: .
+
+
+
+gql:Map gql:dataGraph <http://localhost/odbcdemo#> ;
+  gql:schemaGraph odbcdemo: ;
+  gql:schemaObjects gql:Customers, gql:Orders, gql:Order_Details, gql:Products.

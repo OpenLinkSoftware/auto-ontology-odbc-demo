@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto-Ontology on ODBC: interactive demo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6573; --line: #d8dde4;
+    --accent: #2f6fed; --accent-ink: #ffffff; --ok: #1a7f4b; --warn: #a15c00; --bad: #b3261e;
+    --chip: #eef1f5; --code: #f1f3f6; --focus: #2f6fed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171b; --panel: #1c2026; --ink: #e8ebef; --muted: #9aa4b2; --line: #313842;
+      --accent: #6b9bff; --accent-ink: #0d1117; --ok: #4cc38a; --warn: #e5a53d; --bad: #ff8a80;
+      --chip: #272d35; --code: #14171b; --focus: #8ab0ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+           padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  h2 { font-size: 13px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  main { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 16px; padding: 16px 20px 40px;
+         max-width: 1500px; margin: 0 auto; align-items: start; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  /* A grid child's minimum width is its content's unless told otherwise, so wide tables would push the column out. */
+  main > section, .split > *, .card { min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+  label { display: block; font-size: 12.5px; font-weight: 600; margin: 10px 0 4px; }
+  label.inline { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; margin: 0 12px 0 0; }
+  input[type=text], input[type=password], input[type=number], select, textarea {
+    width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg);
+    color: var(--ink); font: inherit; }
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; resize: vertical; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 1px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > * { flex: 0 0 auto; }
+  .row > .grow { flex: 1 1 120px; min-width: 0; }
+  button { font: inherit; padding: 7px 13px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.link { border: 0; background: none; color: var(--accent); padding: 2px 4px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--chip); font-size: 11.5px;
+           color: var(--muted); white-space: nowrap; }
+  .badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.bad { color: var(--bad); }
+  .status { min-height: 20px; margin-top: 10px; font-size: 13px; }
+  .status.err { color: var(--bad); } .status.ok { color: var(--ok); }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto;
+        max-height: 520px; margin: 8px 0 0; white-space: pre-wrap; }
+  .url { word-break: break-all; background: var(--code); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
+  .tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted); }
+  .tab[aria-selected=true] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .tile { background: var(--chip); border-radius: 8px; padding: 8px 10px; }
+  .tile b { display: block; font-size: 20px; }
+  .tile span { color: var(--muted); font-size: 12px; }
+  .split { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+  .list { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .item { display: flex; gap: 6px; align-items: center; justify-content: space-between; padding: 6px 10px;
+          border-bottom: 1px solid var(--line); cursor: pointer; }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: var(--chip); }
+  .item[aria-selected=true] { background: var(--chip); box-shadow: inset 3px 0 var(--accent); }
+  .item .name { overflow-wrap: anywhere; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td.mono { font-family: ui-monospace, Menlo, monospace; }
+  .scroll { overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; }
+  .stage { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .stage:last-child { border-bottom: 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chip { cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  details { margin: 8px 0; } summary { cursor: pointer; font-weight: 600; }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent);
+          border-radius: 50%; animation: s .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin: 4px 0 12px; }
+  .seg button { border: 0; border-radius: 0; background: var(--panel); padding: 8px 16px; font-weight: 600; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-selected=true] { background: var(--accent); color: var(--accent-ink); }
+  .note { border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; background: var(--bg); }
+  .note.stored { border-left-color: var(--ok); } .note.derived { border-left-color: var(--warn); }
+  .note p { margin: 8px 0 0; } .note ul { margin: 6px 0 0 18px; padding: 0; } .note li { margin: 3px 0; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-top: 14px; background: var(--panel); }
+  .panel h3 { margin: 0 0 8px; font-size: 14px; }
+  .checks { max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); }
+  .checks label { display: block; margin: 3px 0; font-weight: 500; }
+  .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .step:last-child { border-bottom: 0; }
+  .bad-text { color: var(--bad); } .warn-text { color: var(--warn); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Auto-Ontology on ODBC</h1>
+    <div class="sub">The ODBC connector, driven live. Defaults are pre-filled; change anything.</div>
+  </div>
+  <div class="row" id="dmBar" aria-live="polite"></div>
+</header>
+
+<main>
+  <section aria-label="Connection">
+    <div class="card">
+      <h2>Connection</h2>
+
+      <div role="radiogroup" aria-label="Connection form" class="row" id="kindGroup">
+        <label class="inline"><input type="radio" name="kind" value="dsn" checked> DSN</label>
+        <label class="inline"><input type="radio" name="kind" value="filedsn"> File DSN</label>
+        <label class="inline"><input type="radio" name="kind" value="driver"> Direct (driver)</label>
+      </div>
+
+      <div id="dsnBox">
+        <label for="dsn">Data source (User or System DSN)</label>
+        <select id="dsn"></select>
+        <div class="hint" id="dsnInfo"></div>
+      </div>
+      <div id="filedsnBox" hidden>
+        <label for="filedsn">File DSN path</label>
+        <input type="text" id="filedsn" placeholder="/path/to/source.dsn" autocomplete="off">
+        <div class="hint">Read by the driver manager. unixODBC 2.3.14 did not accept File DSNs in testing; iODBC did.</div>
+        <div class="hint" id="filedsnPolicy"></div>
+      </div>
+      <div id="driverBox" hidden>
+        <label for="driver">Driver (as registered)</label>
+        <select id="driver"></select>
+        <div class="hint">Put host and port in the attributes below, e.g. <code>HOST=localhost:1111</code>.</div>
+        <div class="hint" id="driverPolicy"></div>
+      </div>
+
+      <label for="attributes">Extra driver attributes <span class="sub">(KEY=VALUE per line)</span></label>
+      <textarea id="attributes" rows="3" placeholder="WideAsUTF16=Yes"></textarea>
+      <div class="hint">For the Virtuoso Unicode driver, <code>WideAsUTF16=Yes</code> is needed when the option is not in a User DSN.</div>
+      <div class="hint" id="attributePolicy"></div>
+
+      <label for="user">User</label>
+      <input type="text" id="user" autocomplete="off">
+      <div class="row" style="margin-top:8px" role="radiogroup" aria-label="Password source">
+        <label class="inline"><input type="radio" name="cred" value="stored" id="credStored"> Stored local credential</label>
+        <label class="inline"><input type="radio" name="cred" value="typed" id="credTyped"> Enter password</label>
+      </div>
+      <div class="hint" id="credInfo"></div>
+      <input type="password" id="password" placeholder="Password (kept in memory only)" autocomplete="off" hidden>
+
+      <label for="catalog">Catalog (qualifier)</label>
+      <div class="row">
+        <input class="grow" type="text" id="catalog" list="catalogList" autocomplete="off" placeholder="driver default">
+        <button type="button" id="loadCatalogs">Load catalogs</button>
+      </div>
+      <datalist id="catalogList"></datalist>
+      <div class="hint" id="catalogInfo">One connection covers one catalog, addressed as <code>catalog.schema.table</code>.</div>
+
+      <label for="schemas">Schemas <span class="sub">(optional, comma-separated)</span></label>
+      <input type="text" id="schemas" placeholder="all" autocomplete="off">
+      <div class="hint">Leave empty to list them all after connecting. Name them for a large database such as Oracle, where listing everything can time out.</div>
+
+      <label for="dialect">SQL dialect override <span class="sub">(optional)</span></label>
+      <input type="text" id="dialect" placeholder="inferred from the engine" autocomplete="off">
+
+      <label>Connection URL <span class="sub">(what the connector receives)</span></label>
+      <div class="url"><code id="urlPreview"></code></div>
+
+      <div class="row" style="margin-top:12px">
+        <button type="button" class="primary" id="connect">Connect</button>
+        <button type="button" id="resetForm">Reset to defaults</button>
+      </div>
+      <div class="status" id="connStatus" role="status" aria-live="polite"></div>
+    </div>
+
+    <div class="card" id="schemaCard" hidden>
+      <h2>Schemas</h2>
+      <div class="hint" style="margin-top:0">Pick an allowlist, or none for all, then reconnect. Case-insensitive.</div>
+      <div id="schemaList" class="chips"></div>
+      <div class="row" style="margin-top:10px"><button type="button" id="applySchemas">Apply and reconnect</button></div>
+    </div>
+  </section>
+
+  <section aria-label="Explore">
+    <div class="tabs" role="tablist" id="tabs">
+      <button class="tab" role="tab" aria-selected="true" data-tab="browse" id="t-browse">Browse</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="sql" id="t-sql">SQL</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="ingest" id="t-ingest">Ingest preview</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="onto" id="t-onto">Draft ontology</button>
+    </div>
+
+    <div id="emptyState" class="card empty">Choose a data source and press <b>Connect</b>.</div>
+
+    <div id="p-browse" hidden>
+      <div class="card">
+        <div class="tiles" id="tiles"></div>
+        <div class="split">
+          <div>
+            <label for="filter" style="margin-top:0">Filter</label>
+            <input type="text" id="filter" placeholder="table name" autocomplete="off">
+            <div class="list" id="tableList" role="listbox" aria-label="Tables" style="margin-top:8px"></div>
+          </div>
+          <div id="tableDetail"><div class="empty">Select a table to see its columns, keys and sample rows.</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="p-sql" hidden>
+      <div class="card">
+        <label for="sql" style="margin-top:0">Read-only SQL <span class="sub" id="sqlDialectNote"></span></label>
+        <textarea id="sql" rows="6" spellcheck="false"></textarea>
+        <div class="row" style="margin-top:8px">
+          <label class="inline" for="timeout">Timeout (s) <input type="number" id="timeout" min="1" max="120" style="width:72px"></label>
+          <label class="inline" for="limit">Max rows <input type="number" id="limit" min="1" max="1000" style="width:80px"></label>
+          <button type="button" class="primary" id="run">Run <span class="sub" style="color:inherit">(Ctrl+Enter)</span></button>
+          <button type="button" id="resetSql">Reset to the suggested query</button>
+        </div>
+        <div class="hint">Only a single SELECT is accepted here. The ODBC access-mode attribute is advisory, so this check is the guard.</div>
+        <div class="status" id="queryStatus" role="status" aria-live="polite"></div>
+        <div id="history" class="chips"></div>
+        <div id="results"></div>
+      </div>
+    </div>
+
+    <div id="p-ingest" hidden>
+      <div class="card">
+        <h2>Auto-Ontology ingestion, stage by stage</h2>
+        <div id="stages"></div>
+        <div id="parts"></div>
+      </div>
+    </div>
+
+    <div id="p-onto" hidden>
+      <div class="card">
+        <h2>Draft ontology</h2>
+        <div class="seg" role="tablist" aria-label="Ontology notation" id="ontoKinds">
+          <button type="button" role="tab" id="k-ossie" aria-selected="true" data-kind="ossie">1 · Ossie Ontology</button>
+          <button type="button" role="tab" id="k-owl" aria-selected="false" data-kind="owl">2 · OWL Ontology</button>
+        </div>
+
+        <div id="ontoOssie">
+          <div class="note stored">
+            <span class="badge ok">Stored in Auto-Ontology's PostgreSQL database</span>
+            <p>Auto-Ontology keeps its ontology in its PostgreSQL database (as relational rows: terms, column attributes and
+              semantic foreign keys, with embeddings in pgvector) and exchanges it as Apache Ossie YAML, through
+              <b>Settings → Import / Export</b> or <code>POST /api/model/export</code> with <code>include_ontology</code>.</p>
+            <p><b>In this demo nothing is written to PostgreSQL.</b> There is no database or model endpoint here, so this document is built
+              in memory by Apache Ossie's own Auto-Ontology converter from the ODBC catalog, using placeholder terms.</p>
+          </div>
+          <div class="note derived" id="ossieLimits" hidden><b>What this demo cannot do</b><ul id="ossieLimitList"></ul></div>
+          <div class="row" role="radiogroup" aria-label="Ossie document">
+            <label class="inline"><input type="radio" name="ossieDoc" value="ontology" checked> Ontology</label>
+            <label class="inline"><input type="radio" name="ossieDoc" value="mapping"> Mapping</label>
+            <label class="inline"><input type="radio" name="ossieDoc" value="semanticModel"> Semantic model</label>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <span class="badge" id="ossieStats"></span>
+            <button type="button" id="copyOssie">Copy</button>
+            <button type="button" id="downloadOssie">Download .yaml</button>
+          </div>
+          <pre id="ossieText"></pre>
+        </div>
+
+        <div id="ontoOwl" hidden>
+          <div class="note derived">
+            <span class="badge warn">Not stored in Auto-Ontology's PostgreSQL database</span>
+            <p>Generated on demand, as an enhancement. Auto-Ontology's backend has no OWL or RDF export. <span id="owlSource"></span>
+              It is produced by this demo's code, not by Auto-Ontology, and nothing is saved back.</p>
+          </div>
+          <div class="row">
+            <span class="badge" id="ontoStats"></span>
+            <button type="button" id="copyTtl">Copy</button>
+            <button type="button" id="downloadTtl">Download .ttl</button>
+            <button type="button" class="primary" id="rdfOpen">Generate RDF Views</button>
+          </div>
+          <pre id="ttl"></pre>
+
+          <div id="rdfPanel" class="panel" hidden>
+            <h3>Generate RDF Views on a Linked Data server</h3>
+            <div class="note derived">
+              <p style="margin-top:0"><b>What this does.</b> It runs your RDF Views pipeline on the destination server: the server generates an ontology, an RDF View over the
+                chosen tables and Linked Data rewrite rules; this page reviews them, adds SKOS annotations, links the OWL concepts above to the generated terms, and deploys
+                the lot only after you approve it. Every thing gets an HTTP IRI on the destination's own host, and the rewrite rules make those IRIs dereferenceable
+                (a description page for browsers, RDF by content negotiation).</p>
+              <p><b>Status.</b> <i>Prepare</i> was run against a local Virtuoso (it writes nothing). <i>Deploy</i> and <i>Roll back</i> have been tested only against a recording stand-in
+                and, with no-op scripts, for transport; they have not been run against demo.openlinksw.com or vec.demo.openlinksw.com. You sign in with your own SQL account; the
+                password stays in this session's memory.</p>
+            </div>
+            <div class="grid2">
+              <div><label for="rdfServer">Destination server</label><select id="rdfServer"></select></div>
+              <div><label for="rdfHost">Host</label><input type="text" id="rdfHost" autocomplete="off"></div>
+              <div><label for="rdfPort">SQL port</label><input type="text" id="rdfPort" inputmode="numeric" autocomplete="off" placeholder="e.g. 1111"></div>
+              <div><label for="rdfCatalog">Catalog holding the tables</label><input type="text" id="rdfCatalog" autocomplete="off"></div>
+              <div><label for="rdfSegment">IRI path segment</label><input type="text" id="rdfSegment" autocomplete="off"></div>
+              <div><label for="rdfUser">SQL user</label><input type="text" id="rdfUser" autocomplete="off"></div>
+              <div><label for="rdfPass">Password</label><input type="password" id="rdfPass" autocomplete="off" placeholder="held in memory only"></div>
+            </div>
+            <label>Tables to map <span class="sub">(the destination must hold the same tables)</span></label>
+            <div class="row" style="margin-bottom:6px"><button type="button" class="link" id="rdfAll">All</button><button type="button" class="link" id="rdfNone">None</button></div>
+            <div class="checks" id="rdfTables"></div>
+            <div class="row" style="margin-top:12px"><button type="button" class="primary" id="rdfPrepare">Prepare (no writes)</button></div>
+            <div class="status" id="rdfStatus" role="status" aria-live="polite"></div>
+            <div id="rdfPlan"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const S = { env: null, defaults: null, connected: null, tables: [], selected: null, tab: "browse",
+            sqlDirty: false, history: [], ttl: "", extractLoaded: false, ontoLoaded: false, busy: false };
+
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return n;
+}
+// replaceChildren turns a null argument into the text "null", so conditional children are filtered out first.
+const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined));
+const clip = (v, n = 140) => { const s = v === null || v === undefined ? "" : String(v); return s.length > n ? s.slice(0, n) + "…" : s; };
+
+async function api(path, body) {
+  const init = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "odbc-demo" }, body: JSON.stringify(body) };
+  const r = await fetch(path, init);
+  let j = {}; try { j = await r.json(); } catch (_) {}
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { kind: j.kind });
+  return j;
+}
+
+// ---- form state -----------------------------------------------------------
+const form = () => ({
+  kind: document.querySelector("input[name=kind]:checked").value,
+  dsn: $("dsn").value, filedsn: $("filedsn").value.trim(), driver: $("driver").value,
+  attributes: $("attributes").value, user: $("user").value.trim(),
+  useStored: $("credStored").checked && !$("credStored").disabled, password: $("password").value,
+  dialect: $("dialect").value.trim(),
+});
+const namedSchemas = () => $("schemas").value.split(",").map((s) => s.trim()).filter(Boolean);
+const dsnEntry = () => (S.env.dsns || []).find((d) => d.name === $("dsn").value);
+
+function updateForm() {
+  const f = form();
+  $("dsnBox").hidden = f.kind !== "dsn"; $("filedsnBox").hidden = f.kind !== "filedsn"; $("driverBox").hidden = f.kind !== "driver";
+  const entry = dsnEntry();
+  $("dsnInfo").textContent = f.kind === "dsn" && entry
+    ? `${entry.scope === "?" ? "scope unknown" : entry.scope + " DSN"} · ${entry.driver}${entry.address ? " · " + entry.address : ""}` : "";
+  const attrHost = (f.attributes.split("\n").map((l) => l.split("=")).find(([k]) => /^(host|address|server)$/i.test(k.trim())) || [])[1] || "";
+  const attrLocal = /^(localhost|127\.0\.0\.1|\[?::1\]?)([:,]|$)/i.test(attrHost.trim());
+  // File DSNs are read by the server, which decides; DSNs and direct connections are known here.
+  const canStore = S.env.storedCredential && ((f.kind === "dsn" && entry && entry.local) || (f.kind === "driver" && attrLocal) || f.kind === "filedsn");
+  $("credStored").disabled = !canStore;
+  if (!canStore && $("credStored").checked) $("credTyped").checked = true;
+  $("credInfo").textContent = canStore ? "Read from the macOS Keychain on the server; it never reaches this page, and is offered only for a DSN that points at localhost."
+    : (S.env.storedCredential ? "The stored credential is only offered for a source that points at localhost. Enter a password, or leave it empty if the DSN needs none." : "Enter a password, or leave it empty if the DSN needs none.");
+  $("password").hidden = $("credStored").checked;
+  // URL preview (mirrors what the server builds; the password is never shown)
+  const q = [];
+  if (f.kind === "dsn") q.push("dsn=" + encodeURIComponent(f.dsn));
+  else if (f.kind === "filedsn") q.push("filedsn=" + encodeURIComponent(f.filedsn));
+  else q.push("driver=" + encodeURIComponent(f.driver));
+  for (const line of f.attributes.split("\n")) { const i = line.indexOf("="); if (line.trim() && i > 0) q.push(encodeURIComponent(line.slice(0, i).trim()) + "=" + encodeURIComponent(line.slice(i + 1).trim())); }
+  const cat = $("catalog").value.trim(); if (cat) q.push("catalog=" + encodeURIComponent(cat));
+  if (f.dialect) q.push("dialect=" + encodeURIComponent(f.dialect));
+  q.push("metadata_database=<name>");
+  const userinfo = f.user ? encodeURIComponent(f.user) + ":***@" : "";
+  $("urlPreview").textContent = `odbc://${userinfo}/?${q.join("&")}`;
+  try { localStorage.setItem("odbcdemo.form", JSON.stringify({ ...f, password: "", useStored: f.useStored, catalog: cat, schemas: $("schemas").value.trim() })); } catch (_) {}
+}
+
+function applyForm(v) {
+  document.querySelector(`input[name=kind][value=${v.kind || "dsn"}]`).checked = true;
+  if (v.dsn) $("dsn").value = v.dsn;
+  $("filedsn").value = v.filedsn || ""; if (v.driver) $("driver").value = v.driver;
+  $("attributes").value = v.attributes || ""; $("user").value = v.user || "";
+  $("catalog").value = v.catalog || ""; $("schemas").value = v.schemas || ""; $("dialect").value = v.dialect || "";
+  updateForm();   // re-evaluate whether the stored credential is allowed for the restored source, before choosing
+  ($("credStored").disabled ? $("credTyped") : (v.useStored ? $("credStored") : $("credTyped"))).checked = true;
+  $("password").value = "";
+}
+
+function setStatus(node, text, kind = "") { node.className = "status " + kind; node.replaceChildren(text instanceof Node ? text : document.createTextNode(text || "")); }
+const busy = (node, label) => setStatus(node, el("span", {}, el("span", { class: "spin" }), label));
+
+// ---- connect ------------------------------------------------------------------
+async function connect(schemas = []) {
+  if (S.busy) return; S.busy = true; $("connect").disabled = true; $("applySchemas").disabled = true;
+  busy($("connStatus"), "Connecting and reading the catalog…");
+  try {
+    const info = await api("/api/connect", { form: form(), catalog: $("catalog").value.trim(), schemas, schemasNamed: namedSchemas().length > 0 });
+    S.connected = info; S.selected = null; S.extractLoaded = false; S.ontoLoaded = false;
+    const t = await api("/api/tables", {}); S.tables = t.tables;
+    setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}); catalog read in ${info.extractSeconds}s.`, "ok");
+    $("emptyState").hidden = true; showTab(S.tab);
+    renderTiles(); renderTables(); fill($("tableDetail"), el("div", { class: "empty" }, "Select a table to see its columns, keys and sample rows."));
+    renderSchemas(info); $("sqlDialectNote").textContent = `(dialect ${info.dialect}${info.dialect === "tsql" ? ": TOP n, not LIMIT" : ""})`;
+    if (!S.sqlDirty) $("sql").value = info.sampleSql;
+    $("results").replaceChildren(); setStatus($("queryStatus"), "");
+    if (S.tab === "ingest") loadIngest(); if (S.tab === "onto") loadOnto();
+  } catch (e) {
+    setStatus($("connStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err");
+  } finally { S.busy = false; $("connect").disabled = false; $("applySchemas").disabled = false; }
+}
+
+async function loadCatalogs() {
+  busy($("catalogInfo"), "Listing catalogs…"); $("loadCatalogs").disabled = true;
+  try {
+    const r = await api("/api/catalogs", { form: form() });
+    $("catalogList").replaceChildren(...r.catalogs.map((c) => el("option", { value: c })));
+    $("catalogInfo").textContent = `${r.catalogs.length} catalogs from ${r.dbms}; the driver's default is “${r.default}”. Type to filter.`;
+  } catch (e) { $("catalogInfo").textContent = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
+  finally { $("loadCatalogs").disabled = false; }
+}
+
+function renderSchemas(info) {
+  $("schemaCard").hidden = false;
+  const chosen = new Set(info.schemasSelected.map((s) => s.toLowerCase()));
+  $("schemaList").replaceChildren(...info.schemasAvailable.map((s) => el("label", { class: "inline" },
+    el("input", { type: "checkbox", value: s, ...(chosen.has(s.toLowerCase()) ? { checked: true } : {}) }), s)));
+  if (!info.schemasAvailable.length) $("schemaList").textContent = "No schemas reported.";
+}
+
+// ---- browse -------------------------------------------------------------------
+function renderTiles() {
+  const c = S.connected.counts;
+  $("tiles").replaceChildren(...[["Tables", c.tables], ["Views", c.views], ["Columns", c.columns], ["Primary keys", c.pks], ["Foreign keys", c.fks]]
+    .map(([k, v]) => el("div", { class: "tile" }, el("b", {}, v), el("span", {}, k))),
+    el("div", { class: "tile" }, el("b", { style: "font-size:15px" }, S.connected.catalog || "default"), el("span", {}, "catalog")));
+}
+function renderTables() {
+  const q = $("filter").value.trim().toLowerCase();
+  const rows = S.tables.filter((t) => !q || t.name.toLowerCase().includes(q) || t.schema.toLowerCase().includes(q));
+  $("tableList").replaceChildren(...(rows.length ? rows.map((t) => {
+    const sel = S.selected && S.selected.schema === t.schema && S.selected.name === t.name;
+    return el("div", { class: "item", role: "option", tabindex: "0", "aria-selected": sel ? "true" : "false", onclick: () => selectTable(t), onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectTable(t); } } },
+      el("span", { class: "name" }, `${t.schema}.${t.name}`),
+      el("span", { class: "row" }, t.type !== "base table" ? el("span", { class: "badge" }, "view") : null,
+        el("span", { class: "badge" }, `${t.columns} cols`)));
+  }) : [el("div", { class: "empty" }, "No matching tables.")]));
+}
+async function selectTable(t) {
+  S.selected = t; renderTables();
+  fill($("tableDetail"), el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
+  try {
+    const d = await api("/api/table", { schema: t.schema, name: t.name });
+    const cols = el("table", {}, el("thead", {}, el("tr", {}, ...["Column", "Type", "Null", "Key"].map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...d.columns.map((c) => el("tr", {}, el("td", { class: "mono" }, c.name), el("td", {}, c.type),
+        el("td", {}, c.nullable === false ? "NOT NULL" : c.nullable === true ? "yes" : "?"),
+        el("td", {}, c.pk ? el("span", { class: "badge ok" }, "PK") : null, c.fk ? el("span", { class: "badge", title: "references " + c.fk }, "FK → " + c.fk) : null)))));
+    const sample = el("div", { id: "sampleOut" });
+    fill($("tableDetail"), 
+      el("div", { class: "row", style: "justify-content:space-between" }, el("b", { class: "mono" }, d.qualified),
+        el("span", { class: "row" },
+          el("button", { type: "button", onclick: () => runSample(d, sample) }, "Sample rows"),
+          el("button", { type: "button", onclick: () => { $("sql").value = d.sampleSql; S.sqlDirty = true; showTab("sql"); } }, "Use in SQL tab"))),
+      el("div", { class: "scroll", style: "margin-top:8px" }, cols),
+      d.referencedBy.length ? el("div", { class: "hint" }, "Referenced by: " + d.referencedBy.join(", ")) : null,
+      d.viewDefinition ? el("details", {}, el("summary", {}, "View definition"), el("pre", {}, d.viewDefinition)) : null, sample);
+  } catch (e) { fill($("tableDetail"), el("div", { class: "status err" }, e.message)); }
+}
+async function runSample(d, into) {
+  into.replaceChildren(el("div", { class: "hint" }, el("span", { class: "spin" }), "Running…"));
+  const r = await api("/api/query", { sql: d.sampleSql, timeout: $("timeout").value, limit: 10 }).catch((e) => ({ error: e.message, kind: e.kind }));
+  into.replaceChildren(r.error ? el("div", { class: "status err" }, `${r.kind || "Error"}: ${r.error}`) : resultTable(r));
+}
+
+// ---- SQL ----------------------------------------------------------------------
+function resultTable(r) {
+  if (!r.columns.length) return el("div", { class: "hint" }, "The statement returned no result set.");
+  return el("div", {}, el("div", { class: "hint" }, `${r.rowCount} row${r.rowCount === 1 ? "" : "s"}${r.truncated ? ` (showing ${r.rows.length})` : ""} in ${r.elapsedMs} ms`),
+    el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...r.columns.map((c) => el("th", {}, c)))),
+      el("tbody", {}, ...r.rows.map((row) => el("tr", {}, ...row.map((v) => el("td", { class: "mono", title: v === null ? "" : String(v) }, v === null ? el("span", { class: "sub" }, "NULL") : clip(v)))))))));
+}
+async function runQuery() {
+  if (!S.connected) return setStatus($("queryStatus"), "Connect first.", "err");
+  const sql = $("sql").value; busy($("queryStatus"), "Running…"); $("run").disabled = true; $("results").replaceChildren();
+  try {
+    const r = await api("/api/query", { sql, timeout: $("timeout").value, limit: $("limit").value });
+    if (r.error) {
+      const tag = r.kind === "StatementTimeout" ? "badge warn" : "badge bad";
+      setStatus($("queryStatus"), el("span", {}, el("span", { class: tag }, r.kind), " ", r.error, r.sqlstate ? ` (SQLSTATE ${r.sqlstate})` : "", ` after ${r.elapsedMs} ms`), "err");
+    } else { setStatus($("queryStatus"), "Done.", "ok"); $("results").replaceChildren(resultTable(r)); remember(sql); }
+  } catch (e) { setStatus($("queryStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err"); }
+  finally { $("run").disabled = false; }
+}
+function remember(sql) {
+  S.history = [sql, ...S.history.filter((h) => h !== sql)].slice(0, 6);
+  $("history").replaceChildren(...S.history.map((h) => el("button", { class: "badge chip", type: "button", title: h, onclick: () => { $("sql").value = h; S.sqlDirty = true; } }, clip(h, 60))));
+}
+
+// ---- ingest preview / ontology ----------------------------------------------------
+async function loadIngest() {
+  if (!S.connected || S.extractLoaded) return;
+  $("stages").replaceChildren(el("div", { class: "hint" }, el("span", { class: "spin" }), "Loading…"));
+  try {
+    const r = await api("/api/extract", {}); S.extractLoaded = true;
+    $("stages").replaceChildren(...r.stages.map((s) => el("div", { class: "stage" },
+      el("span", { class: "badge " + (s.status === "done" ? "ok" : "warn") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
+    $("parts").replaceChildren(el("div", { class: "hint" }, `What the first stage hands to ingestion for “${r.databaseName}”, first rows of each part:`),
+      ...Object.entries(r.parts).map(([k, p]) => el("details", {}, el("summary", {}, `${k} (${p.shape[0]} × ${p.shape[1]})`), p.rows.length ? resultTable({ ...p, elapsedMs: 0 }) : el("div", { class: "hint" }, "empty"))));
+  } catch (e) { $("stages").replaceChildren(el("div", { class: "status err" }, e.message)); }
+}
+async function loadOnto() {
+  if (!S.connected || S.ontoLoaded) return;
+  $("ossieText").textContent = "Loading…"; $("ttl").textContent = "Loading…";
+  try {
+    const r = await api("/api/ontology", {}); S.ontoLoaded = true; S.onto = r; S.ttl = r.owl.turtle;
+    const o = r.ossie;
+    if (o.error) {
+      S.ossieDocs = {}; $("ossieText").textContent = "The Ossie conversion failed: " + o.error; $("ossieStats").textContent = "conversion failed";
+      $("ossieLimits").hidden = true;
+    } else {
+      S.ossieDocs = { ontology: o.ontology, mapping: o.mapping, semanticModel: o.semanticModel };
+      $("ossieStats").textContent = `Ossie ${o.ossieVersion} · ${o.concepts} concepts · ${o.identified} identified · ${o.mapped} mapped · ${o.converter}`;
+      fill($("ossieLimitList"), ...o.limits.map((t) => el("li", {}, t))); $("ossieLimits").hidden = !o.limits.length;
+      showOssieDoc();
+    }
+    $("ttl").textContent = r.owl.turtle;
+    $("ontoStats").textContent = `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
+    $("owlSource").textContent = r.owl.derivedFrom === "ossie"
+      ? "It is a translation of the Ossie ontology in the other view: concepts become classes, value-typed relationships datatype properties, links object properties, identity owl:hasKey."
+      : "The Ossie conversion failed, so this OWL was generated directly from the catalog instead: tables become classes, columns datatype properties, foreign keys object properties.";
+  } catch (e) { $("ossieText").textContent = e.message; $("ttl").textContent = e.message; }
+}
+const ossieKind = () => document.querySelector("input[name=ossieDoc]:checked").value;
+function showOssieDoc() { $("ossieText").textContent = (S.ossieDocs || {})[ossieKind()] || ""; }
+function showOntoKind(kind) {
+  for (const b of document.querySelectorAll("#ontoKinds button")) b.setAttribute("aria-selected", b.dataset.kind === kind ? "true" : "false");
+  $("ontoOssie").hidden = kind !== "ossie"; $("ontoOwl").hidden = kind !== "owl";
+}
+const download = (name, text, type) => { const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name }); document.body.append(a); a.click(); a.remove(); };
+const copyButton = (id, get) => $(id).addEventListener("click", async () => { const b = $(id), t = b.textContent; try { await navigator.clipboard.writeText(get()); b.textContent = "Copied"; } catch (_) { b.textContent = "Copy failed"; } setTimeout(() => (b.textContent = t), 1500); });
+
+// ---- RDF Views ----------------------------------------------------------------------------------------
+const RDFV = { plan: null, ready: false };
+const safeHref = (iri) => (/^https?:\/\//i.test(iri) ? iri : null);
+const link = (iri, text) => (safeHref(iri) ? el("a", { href: iri, target: "_blank", rel: "noopener noreferrer" }, text || iri) : el("span", {}, text || iri));
+const baseTables = () => S.tables.filter((t) => t.type === "base table").map((t) => `${S.connected.catalog}.${t.schema}.${t.name}`);
+
+function openRdf() {
+  $("rdfPanel").hidden = false;
+  if (!RDFV.ready) {
+    RDFV.ready = true;
+    fill($("rdfServer"), ...S.env.rdfDestinations.map((d) => el("option", { value: d.host }, d.label)), el("option", { value: "" }, "Other…"));
+    $("rdfServer").addEventListener("change", syncRdfServer); $("rdfAll").addEventListener("click", () => setAllRdf(true)); $("rdfNone").addEventListener("click", () => setAllRdf(false));
+    $("rdfPrepare").addEventListener("click", prepareRdf);
+  }
+  syncRdfServer();
+  $("rdfCatalog").value = S.connected.catalog || "";
+  const seg = (S.connected.catalog || "views").replace(/[^A-Za-z0-9_]/g, "_"); $("rdfSegment").value = /^[A-Za-z_]/.test(seg) ? seg : "_" + seg;
+  fill($("rdfTables"), ...baseTables().map((t) => el("label", {}, el("input", { type: "checkbox", value: t, checked: true }), " " + t)));
+  $("rdfPanel").scrollIntoView({ block: "start" });
+  api("/api/rdfviews/plan", {}).then((r) => { if (r.plan && !RDFV.plan) { RDFV.plan = r.plan; setStatus($("rdfStatus"), `Resumed the plan prepared for ${r.plan.protocol}://${r.plan.host}. Nothing has been written.`, "ok"); renderRdfPlan(r.plan); } }).catch(() => {});
+}
+function syncRdfServer() {
+  const d = S.env.rdfDestinations.find((x) => x.host === $("rdfServer").value);
+  $("rdfHost").value = d ? d.host : ""; $("rdfHost").readOnly = !!d; if (d && d.port) $("rdfPort").value = d.port;
+}
+const setAllRdf = (on) => document.querySelectorAll("#rdfTables input").forEach((i) => (i.checked = on));
+
+async function prepareRdf() {
+  const tables = [...document.querySelectorAll("#rdfTables input:checked")].map((i) => i.value);
+  $("rdfPrepare").disabled = true; busy($("rdfStatus"), "Connecting to the destination and running the generators (nothing is written)…"); fill($("rdfPlan"));
+  try {
+    const plan = await api("/api/rdfviews/prepare", { dest: { kind: "host", host: $("rdfHost").value.trim(), port: $("rdfPort").value.trim(), user: $("rdfUser").value.trim(), password: $("rdfPass").value, catalog: $("rdfCatalog").value.trim() },
+      segment: $("rdfSegment").value.trim(), tables });
+    RDFV.plan = plan; $("rdfPass").value = "";   // the server keeps the session; the page need not
+    setStatus($("rdfStatus"), `Prepared for ${plan.protocol}://${plan.host}: ${plan.tableCount} tables. Nothing has been written.`, "ok"); renderRdfPlan(plan);
+  } catch (e) { setStatus($("rdfStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err"); }
+  finally { $("rdfPrepare").disabled = false; }
+}
+
+function table(headers, rows) {
+  return el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...headers.map((h) => el("th", {}, h)))), el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c) => el("td", { class: "mono" }, c)))))));
+}
+function renderRdfPlan(p) {
+  const e = p.effects, r = p.review, c = p.concepts, blocks = [];
+  blocks.push(el("div", { class: "panel" }, el("h3", {}, "1 · The IRIs this will mint (confirm them)"),
+    table(["Artifact", "IRI"], p.patterns.map((x) => [x.artifact, link(x.iri)]))));
+  const warn = [];
+  p.collisions.forEach((t) => warn.push(el("li", {}, el("span", { class: "badge warn" }, "collision"), " " + t)));
+  p.problems.forEach((t) => warn.push(el("li", {}, el("span", { class: "badge bad" }, "script problem"), " " + t)));
+  if (warn.length) blocks.push(el("div", { class: "note derived" }, el("b", {}, "Check before deploying"), el("ul", {}, ...warn)));
+  blocks.push(el("div", { class: "note derived" }, el("b", {}, `What deploying will change on ${p.host}`), el("ul", {},
+    el("li", {}, `Load the ontology graph (${p.concepts.available ? "generated terms, SKOS annotations, concept ontology and alignment" : "generated terms and SKOS annotations"}).`),
+    el("li", {}, `Create ${e.quadMaps} quad maps and ${e.iriClasses} IRI classes over ${e.mappedTables.length} tables.`),
+    el("li", {}, `Create ${e.createdViews.length} SQL views in the source schema (${e.createdViews.slice(0, 4).join(", ")}${e.createdViews.length > 4 ? ", …" : ""}) and grant select on ${e.grants.length} of them to ${[...new Set(e.grants.map((g) => g.to))].join(", ") || "nobody"}.`),
+    e.droppedViews.length ? el("li", {}, `Drop and recreate ${e.droppedViews.join(", ")}.`) : null,
+    el("li", {}, `Define the virtual directories /${p.segment} and /schemas/${p.segment} with URL rewrite rules.`))));
+
+  const naming = r.naming.length ? table(["Term", "Now", "Convention would give"], r.naming.map((n) => [n.kind, n.name, n.suggested])) : el("div", { class: "hint" }, "All generated term names follow the convention.");
+  const named = r.namedThingCandidates.length ? table(["Property", "Domains"], r.namedThingCandidates.map((n) => [n.name, n.domains.join(", ")])) : el("div", { class: "hint" }, "None found.");
+  blocks.push(el("div", { class: "panel" }, el("h3", {}, "2 · Modeling review"),
+    el("div", { class: "hint", style: "margin-top:0" }, `${r.counts.classes} classes, ${r.counts.datatypeProperties} datatype and ${r.counts.objectProperties} object properties generated.
+      ${r.hasOntologyEntity ? "The ontology has its own owl:Ontology entity." : "No owl:Ontology entity was generated."}`),
+    el("p", {}, el("b", {}, "Names that break UpperCamelCase / lowerCamelCase. "), "The generator derives these from table and column names and they are deployed as generated (the concept ontology below uses conforming names):"), naming,
+    el("p", {}, el("b", {}, "Columns whose values may name a thing "), "(decide whether each should be an object property or stay a literal; this page does not convert them):"), named,
+    el("p", {}, el("b", {}, "SKOS annotations. "), `${r.termsWithoutSkosLabels} generated terms carry no skos:prefLabel or skos:definition; a supplementary file adds them for ${r.annotatedTerms} terms.`),
+    el("p", {}, el("b", {}, "Concept ontology. "), c.available ? `${c.terms.length} terms (${c.triples} triples); ${c.aligned} aligned to generated terms${c.unaligned.length ? `, ${c.unaligned.length} with no generated counterpart` : ""}. ` : "Not available (the Ossie conversion failed).",
+      c.unaligned.length ? el("details", {}, el("summary", {}, "Terms with no alignment"), el("div", { class: "hint" }, c.unaligned.slice(0, 60).join("; "))) : null),
+    el("div", { class: "hint" }, "Not done here: discovery against external vocabularies, alignment to them, and OWL characteristics beyond functional and key. Those remain your approval gate.")));
+
+  const names = { ontology: "Generated ontology (Turtle)", annotations: "SKOS annotations (Turtle)", concepts: "Concept ontology and alignment (Turtle)", views: "RDF View script", rules: "Linked Data rewrite rules", rollback: "Rollback preview (drop script)" };
+  const pre = el("pre", {}), sizeNote = el("span", { class: "badge" });
+  const select = el("select", { id: "rdfArtifact", "aria-label": "Artifact" }, ...Object.entries(names).map(([k, v]) => el("option", { value: k }, v)));
+  const show = () => { const a = p.artifacts[select.value]; pre.textContent = a.text || "(empty)"; sizeNote.textContent = `${a.size.toLocaleString()} characters${a.truncated ? " (showing the first 400,000)" : ""}`; };
+  select.addEventListener("change", show); show();
+  const copy = el("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(p.artifacts[select.value].text); copy.textContent = "Copied"; } catch (_) { copy.textContent = "Copy failed"; } setTimeout(() => (copy.textContent = "Copy"), 1500); } }, "Copy");
+  blocks.push(el("div", { class: "panel" }, el("h3", {}, "3 · The artifacts, exactly as they will run"), el("div", { class: "row" }, select, sizeNote, copy), pre));
+
+  const approve = el("input", { type: "checkbox", id: "rdfApprove" }), iris = el("input", { type: "checkbox", id: "rdfIris" });
+  const typed = el("input", { type: "text", id: "rdfTyped", placeholder: p.host, autocomplete: "off", "aria-label": "Type the destination host to confirm" });
+  const go = el("button", { type: "button", class: "primary", id: "rdfDeploy", disabled: true }, "Deploy to " + p.host);
+  const refresh = () => { go.disabled = !(approve.checked && iris.checked && typed.value.trim().toLowerCase() === p.host.toLowerCase() && !p.problems.length); };
+  [approve, iris, typed].forEach((n) => n.addEventListener("input", refresh));
+  const results = el("div", { id: "rdfResults" });
+  go.addEventListener("click", () => deployRdf(approve.checked, iris.checked, typed.value, results));
+  blocks.push(el("div", { class: "panel" }, el("h3", {}, "4 · Approve and deploy"),
+    el("label", { class: "inline", style: "display:flex" }, approve, "I have reviewed the vocabulary and the review above, and approve it for deployment."),
+    el("label", { class: "inline", style: "display:flex;margin-top:6px" }, iris, "I confirm the IRI patterns in step 1."),
+    el("label", { for: "rdfTyped" }, `Type the destination host (${p.host}) to confirm`), typed,
+    el("div", { class: "row", style: "margin-top:10px" }, go), results));
+  fill($("rdfPlan"), ...blocks);
+}
+
+async function deployRdf(approve, iris, typed, out) {
+  const go = $("rdfDeploy"); go.disabled = true; fill(out, el("div", { class: "status" }, el("span", { class: "spin" }), "Deploying to " + RDFV.plan.host + "…"));
+  try {
+    const r = await api("/api/rdfviews/deploy", { planId: RDFV.plan.planId, approveVocabulary: approve, confirmIris: iris, confirmHost: typed });
+    renderDeployResult(r, out);
+  } catch (e) { fill(out, el("div", { class: "status err" }, `${e.kind ? e.kind + ": " : ""}${e.message}`)); go.disabled = false; }
+}
+
+function renderDeployResult(r, out) {
+  const rows = r.steps.map((s) => el("div", { class: "step" }, el("span", { class: "badge " + (s.status === "ok" ? "ok" : s.status === "gap" ? "warn" : "bad") }, s.status), el("b", {}, s.name),
+    el("span", { class: "sub" }, typeof s.detail === "string" ? s.detail.slice(0, 300) : "")));
+  const parts = [el("div", { class: "note " + (r.deployed ? "stored" : "derived") }, el("b", {}, r.deployed ? "Deployed." : "Stopped at a failed step; nothing after it ran."), " ", r.deployed ? "Check the verification below." : "Review the step, then roll back if anything was partly applied."), ...rows];
+  const v = r.verification || {};
+  if (v.samples && v.samples.length) parts.push(el("h3", { style: "margin-top:14px" }, "Entity sample (from a live query)"),
+    table(["Entity type", "Sample entity", "Describe", "Count"], v.samples.map((x) => [link(x.type), link(x.sample), link(x.describe, "describe"), x.count])));
+  if (v.dereferenced && v.dereferenced.length) parts.push(el("h3", { style: "margin-top:14px" }, "Dereference check (this machine asked each IRI for RDF)"),
+    table(["IRI", "Result", "Content type"], v.dereferenced.map((d) => [link(d.iri), d.ok ? "RDF returned" : `gap: ${d.status ?? "no answer"} ${d.error || ""}`, d.contentType || ""])));
+  const typed = el("input", { type: "text", placeholder: RDFV.plan.host, "aria-label": "Type the destination host to roll back", autocomplete: "off" });
+  const rb = el("button", { type: "button", disabled: true }, "Roll back");
+  typed.addEventListener("input", () => (rb.disabled = typed.value.trim().toLowerCase() !== RDFV.plan.host.toLowerCase()));
+  const rbOut = el("div", {});
+  rb.addEventListener("click", async () => { rb.disabled = true; try { const x = await api("/api/rdfviews/rollback", { planId: RDFV.plan.planId, confirmHost: typed.value }); fill(rbOut, ...x.steps.map((s) => el("div", { class: "step" }, el("span", { class: "badge " + (s.status === "ok" ? "ok" : "bad") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, String(s.detail).slice(0, 200)))), el("div", { class: "hint" }, "Left in place: " + x.left.join("; "))); } catch (err) { fill(rbOut, el("div", { class: "status err" }, err.message)); } });
+  parts.push(el("div", { class: "panel" }, el("h3", {}, "Roll back"), el("div", { class: "hint", style: "margin-top:0" }, "Drops the quad maps and IRI classes, clears the ontology graph and removes the two virtual directories. The rewrite rule lists and any SQL views the drop script does not cover stay."),
+    el("div", { class: "row", style: "margin-top:8px" }, typed, rb), rbOut));
+  fill(out, ...parts);
+}
+$("rdfOpen").addEventListener("click", () => { if (S.connected) openRdf(); });
+
+// ---- tabs ------------------------------------------------------------------------
+function showTab(name) {
+  S.tab = name;
+  for (const b of document.querySelectorAll(".tab")) b.setAttribute("aria-selected", b.dataset.tab === name ? "true" : "false");
+  for (const p of ["browse", "sql", "ingest", "onto"]) $("p-" + p).hidden = !(S.connected && p === name);
+  if (S.connected && name === "ingest") loadIngest(); if (S.connected && name === "onto") loadOnto();
+}
+
+// ---- boot ---------------------------------------------------------------------------
+async function boot() {
+  try { S.env = await api("/api/env"); } catch (e) { setStatus($("connStatus"), "Could not reach the demo server (" + e.message + "). This page needs its local server: run demo/run_iodbc.sh in the auto-ontology-connector-for-odbc folder, then open the address it prints.", "err"); return; }
+  const dm = S.env.driverManager;
+  fill($("dmBar"), el("span", { class: "badge " + (dm.name === "iODBC" ? "ok" : "") }, "Driver manager: " + dm.name),
+    el("span", { class: "badge" }, `pyodbc ${dm.pyodbc} · SQLWCHAR ${dm.sqlwchar_size}`),
+    dm.name === "iODBC" ? el("span", { class: "badge " + (dm.app_unicode_type ? "ok" : "bad"), title: "iODBC driver-manager setting for the application's wide-character type" }, "ODBC_APP_UNICODE_TYPE=" + (dm.app_unicode_type || "unset")) : null);
+  const groups = [["Local (localhost)", (d) => d.local], ["Virtuoso", (d) => !d.local && d.virtuoso], ["Other", (d) => !d.local && !d.virtuoso]];
+  fill($("dsn"), ...groups.map(([label, test]) => { const items = S.env.dsns.filter(test); return items.length ? el("optgroup", { label }, ...items.map((d) => el("option", { value: d.name }, `${d.name} · ${d.scope === "?" ? "?" : d.scope}`))) : null; }));
+  // The connector enforces the policy; the page only says what is approved before you try.
+  const policy = S.env.policy, approved = new Set(policy.allowedDrivers.map((d) => d.toLowerCase()));
+  $("driver").replaceChildren(...S.env.drivers.map((d) => el("option", { value: d }, approved.has(d.toLowerCase()) ? d : `${d} (not approved)`)));
+  $("driverPolicy").textContent = policy.allowedDrivers.length ? `Approved drivers (ODBC_ALLOWED_DRIVERS): ${policy.allowedDrivers.join(", ")}.` : "No driver is approved, so direct connections are refused. Set ODBC_ALLOWED_DRIVERS and restart the demo.";
+  $("filedsnPolicy").textContent = policy.filedsnDirs.length ? `Must be inside an approved folder (ODBC_FILEDSN_DIRS): ${policy.filedsnDirs.join(", ")}.` : "No folder is approved, so File DSNs are refused. Set ODBC_FILEDSN_DIRS and restart the demo.";
+  $("attributePolicy").textContent = `With a DSN or File DSN, allowed attributes (ODBC_DSN_ATTRIBUTES): ${policy.dsnAttributes.join(", ") || "none"}. A direct driver connection may use any except credentials.`;
+  const preferred = S.env.drivers.find((d) => /virtuoso odbc driver \(unicode\)$/i.test(d)); if (preferred) $("driver").value = preferred;
+  const defaults = { ...S.env.defaults, driver: preferred || "" };
+  S.defaults = defaults;
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem("odbcdemo.form") || "{}"); } catch (_) {}
+  const startKind = saved.kind || defaults.kind;
+  $("timeout").value = defaults.timeout; $("limit").value = defaults.limit;
+  applyForm({ ...defaults, ...saved, kind: startKind, useStored: saved.useStored ?? defaults.useStored });
+  if (!S.env.dsns.some((d) => d.name === $("dsn").value) && S.env.dsns.length) $("dsn").value = defaults.dsn;
+  updateForm();
+}
+
+document.addEventListener("input", (e) => { if (e.target.closest("#connect, main") && e.target.id !== "sql" && e.target.id !== "filter" && e.target.id !== "timeout" && e.target.id !== "limit") updateForm(); });
+document.addEventListener("change", (e) => {
+  if (e.target.name === "kind" && e.target.value === "driver" && !$("attributes").value.trim() && /virtuoso/i.test($("driver").value))
+    $("attributes").value = "HOST=localhost:1111\nWideAsUTF16=Yes";   // a working direct-connection default for the local Virtuoso
+  if (e.target.id === "dsn") {
+    // Catalog, schemas, user and password belong to the previous source: never carry them to another server.
+    const d = dsnEntry(), localVirtuoso = !!(d && d.local && d.virtuoso);
+    $("catalog").value = localVirtuoso ? S.defaults.catalog : ""; $("user").value = localVirtuoso ? S.defaults.user : "";
+    $("schemas").value = ""; $("password").value = ""; $("catalogList").replaceChildren();
+    updateForm();
+    if (localVirtuoso && S.defaults.useStored && !$("credStored").disabled) $("credStored").checked = true;
+  }
+  if (e.target.name === "kind" || e.target.name === "cred" || e.target.id === "dsn" || e.target.id === "driver") updateForm();
+});
+$("connect").addEventListener("click", () => connect(namedSchemas()));
+$("applySchemas").addEventListener("click", () => connect([...document.querySelectorAll("#schemaList input:checked")].map((i) => i.value)));
+$("loadCatalogs").addEventListener("click", loadCatalogs);
+$("resetForm").addEventListener("click", () => { applyForm({ ...S.defaults, useStored: S.defaults.useStored }); $("timeout").value = S.defaults.timeout; $("limit").value = S.defaults.limit; updateForm(); setStatus($("connStatus"), "Defaults restored."); });
+$("tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showTab(b.dataset.tab); });
+$("tabs").addEventListener("keydown", (e) => { if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return; const tabs = [...document.querySelectorAll(".tab")]; const i = tabs.findIndex((t) => t.dataset.tab === S.tab); const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; n.focus(); showTab(n.dataset.tab); });
+$("filter").addEventListener("input", renderTables);
+$("sql").addEventListener("input", () => { S.sqlDirty = true; });
+$("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runQuery(); } });
+$("run").addEventListener("click", runQuery);
+$("resetSql").addEventListener("click", () => { if (S.connected) { $("sql").value = S.connected.sampleSql; S.sqlDirty = false; } });
+copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
+$("downloadTtl").addEventListener("click", () => download("owl-ontology.ttl", S.ttl, "text/turtle"));
+$("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
+$("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
+document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); });
+boot();
+</script>
+</body>
+</html>

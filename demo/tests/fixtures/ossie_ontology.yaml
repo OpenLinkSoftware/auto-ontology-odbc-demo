@@ -1,0 +1,648 @@
+version: 0.3.0.dev0
+name: LocalVirtuoso-Demo_ontology
+description: Business concepts of the LocalVirtuoso-Demo semantic model
+ontology:
+- concept: Artist
+  type: EntityType
+  description: Business entity represented by table Artist
+  identify_by:
+  - artist_id
+  relationships:
+  - name: artist_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Artist} is identified by artist id {Integer}'
+  - name: name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Artist} has name {String}'
+  - name: countries
+    roles:
+    - concept: Countries
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Artist} has {Countries}'
+- concept: Categories
+  type: EntityType
+  description: Business entity represented by table Categories
+  identify_by:
+  - category_id
+  relationships:
+  - name: category_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Categories} is identified by category id {Integer}'
+  - name: category_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Categories} has category name {String}'
+- concept: Countries
+  type: EntityType
+  description: Business entity represented by table Countries
+  identify_by:
+  - name
+  relationships:
+  - name: name
+    roles:
+    - concept: String
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Countries} is identified by name {String}'
+  - name: code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has code {String}'
+  - name: small_flag_dav_resource_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has small flag dav resource name {String}'
+  - name: large_flag_dav_resource_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has large flag dav resource name {String}'
+  - name: small_flag_dav_resource_uri
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has small flag dav resource uri {String}'
+  - name: large_flag_dav_resource_uri
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has large flag dav resource uri {String}'
+  - name: lat
+    roles:
+    - concept: Float
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has lat {Float}'
+  - name: lng
+    roles:
+    - concept: Float
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Countries} has lng {Float}'
+- concept: Customers
+  type: EntityType
+  description: Business entity represented by table Customers
+  identify_by:
+  - customer_id
+  relationships:
+  - name: customer_id
+    roles:
+    - concept: String
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Customers} is identified by customer id {String}'
+  - name: company_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has company name {String}'
+  - name: contact_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has contact name {String}'
+  - name: contact_title
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has contact title {String}'
+  - name: address
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has address {String}'
+  - name: city
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has city {String}'
+  - name: region
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has region {String}'
+  - name: postal_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has postal code {String}'
+  - name: country
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has country {String}'
+  - name: country_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has country code {String}'
+  - name: phone
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has phone {String}'
+  - name: fax
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customers} has fax {String}'
+- concept: Employees
+  type: EntityType
+  description: Business entity represented by table Employees
+  identify_by:
+  - employee_id
+  relationships:
+  - name: employee_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Employees} is identified by employee id {Integer}'
+  - name: last_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has last name {String}'
+  - name: first_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has first name {String}'
+  - name: title
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has title {String}'
+  - name: title_of_courtesy
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has title of courtesy {String}'
+  - name: birth_date
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has birth date {Date}'
+  - name: hire_date
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has hire date {Date}'
+  - name: address
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has address {String}'
+  - name: city
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has city {String}'
+  - name: region
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has region {String}'
+  - name: postal_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has postal code {String}'
+  - name: country
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has country {String}'
+  - name: country_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has country code {String}'
+  - name: home_phone
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has home phone {String}'
+  - name: extension
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has extension {String}'
+  - name: reports_to
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employees} has reports to {Integer}'
+- concept: OrderCategoryPeriod
+  type: EntityType
+  description: Business entity represented by table OrderCategoryPeriod
+  relationships:
+  - name: yearmonth
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderCategoryPeriod} has yearmonth {String}'
+  - name: category_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderCategoryPeriod} has category name {String}'
+  - name: volume
+    roles:
+    - concept: Float
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderCategoryPeriod} has volume {Float}'
+- concept: Orders
+  type: EntityType
+  description: Business entity represented by table Orders
+  identify_by:
+  - order_id
+  relationships:
+  - name: order_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Orders} is identified by order id {Integer}'
+  - name: order_date
+    roles:
+    - concept: DateTime
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has order date {DateTime}'
+  - name: required_date
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has required date {Date}'
+  - name: shipped_date
+    roles:
+    - concept: DateTime
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has shipped date {DateTime}'
+  - name: freight
+    roles:
+    - concept: Float
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has freight {Float}'
+  - name: ship_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship name {String}'
+  - name: ship_address
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship address {String}'
+  - name: ship_city
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship city {String}'
+  - name: ship_region
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship region {String}'
+  - name: ship_postal_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship postal code {String}'
+  - name: ship_country
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship country {String}'
+  - name: ship_country_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has ship country code {String}'
+  - name: customers
+    roles:
+    - concept: Customers
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has {Customers}'
+  - name: employees
+    roles:
+    - concept: Employees
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has {Employees}'
+  - name: shippers
+    roles:
+    - concept: Shippers
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has {Shippers}'
+- concept: OrdersPeriods
+  type: EntityType
+  description: Business entity represented by table OrdersPeriods
+  relationships:
+  - name: year
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrdersPeriods} has year {Integer}'
+  - name: month
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrdersPeriods} has month {Integer}'
+  - name: yearmonth
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrdersPeriods} has yearmonth {String}'
+- concept: Products
+  type: EntityType
+  description: Business entity represented by table Products
+  identify_by:
+  - product_id
+  relationships:
+  - name: product_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Products} is identified by product id {Integer}'
+  - name: product_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has product name {String}'
+  - name: quantity_per_unit
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has quantity per unit {String}'
+  - name: unit_price
+    roles:
+    - concept: Float
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has unit price {Float}'
+  - name: units_in_stock
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has units in stock {Integer}'
+  - name: units_on_order
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has units on order {Integer}'
+  - name: reorder_level
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has reorder level {Integer}'
+  - name: discontinued
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has discontinued {Integer}'
+  - name: categories
+    roles:
+    - concept: Categories
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has {Categories}'
+  - name: suppliers
+    roles:
+    - concept: Suppliers
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Products} has {Suppliers}'
+- concept: Shippers
+  type: EntityType
+  description: Business entity represented by table Shippers
+  identify_by:
+  - shipper_id
+  relationships:
+  - name: shipper_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Shippers} is identified by shipper id {Integer}'
+  - name: company_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Shippers} has company name {String}'
+  - name: phone
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Shippers} has phone {String}'
+- concept: Suppliers
+  type: EntityType
+  description: Business entity represented by table Suppliers
+  identify_by:
+  - supplier_id
+  relationships:
+  - name: supplier_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Suppliers} is identified by supplier id {Integer}'
+  - name: company_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has company name {String}'
+  - name: contact_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has contact name {String}'
+  - name: contact_title
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has contact title {String}'
+  - name: address
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has address {String}'
+  - name: city
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has city {String}'
+  - name: region
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has region {String}'
+  - name: postal_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has postal code {String}'
+  - name: country
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has country {String}'
+  - name: country_code
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has country code {String}'
+  - name: phone
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has phone {String}'
+  - name: fax
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Suppliers} has fax {String}'
+- concept: WorkOfArt
+  type: EntityType
+  description: Business entity represented by table WorkOfArt
+  identify_by:
+  - work_art_id
+  relationships:
+  - name: work_art_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{WorkOfArt} is identified by work art id {Integer}'
+  - name: photo_dav_resource_name
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArt} has photo dav resource name {String}'
+  - name: photo_dav_resource_uri
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArt} has photo dav resource uri {String}'
+  - name: artist
+    roles:
+    - concept: Artist
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArt} has {Artist}'
+  - name: countries
+    roles:
+    - concept: Countries
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArt} has {Countries}'
+  - name: work_of_art_type
+    roles:
+    - concept: WorkOfArtType
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArt} has {WorkOfArtType}'
+- concept: WorkOfArtType
+  type: EntityType
+  description: Business entity represented by table WorkOfArtType
+  identify_by:
+  - work_art_type_id
+  relationships:
+  - name: work_art_type_id
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{WorkOfArtType} is identified by work art type id {Integer}'
+  - name: description
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{WorkOfArtType} has description {String}'

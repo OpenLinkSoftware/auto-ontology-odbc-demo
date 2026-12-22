@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.claude/
+demo/.pyodbc-iodbc/
+replay/recording.json
+replay/held_plan.json
+replay/dist/
