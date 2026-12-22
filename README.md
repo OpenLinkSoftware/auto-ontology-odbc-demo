@@ -109,9 +109,9 @@ an independent R2RML processor: every table gave one
 instance per row, and every mapped column one value per non-null cell. The table and SQL query bindings gave identical
 triples. For Virtuoso, SQL Server, Oracle, PostgreSQL and Informix the mapping was checked against the catalog and the
 ontology, but not run through a processor. There the generated queries were run through ODBC instead: all of them returned
-the columns the mapping needs on Virtuoso, SQL Server, Oracle and PostgreSQL. On Informix 8 of 12 did; reading the results
-of the others failed, on `MONEY` columns (the connector does not accept `$10.00` as a decimal) and on one long text column
-(the driver lost its connection). No MySQL mapping has been tested.
+the columns the mapping needs on Virtuoso, SQL Server, Oracle and PostgreSQL. On Informix 11 of 12 did;
+the other reads a long text column on which the driver lost its connection. Three of the 11 read `MONEY` columns, which
+needs [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) in the connector. No MySQL mapping has been tested.
 
 ## License
 
