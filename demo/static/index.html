@@ -4,19 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Auto-Ontology on ODBC: interactive demo</title>
+<script>
+  // Runs before the page is drawn, so it never flashes the other theme. The system's setting
+  // applies, and is followed as it changes, until the button in the header picks a theme.
+  const THEME_KEY = "odbcdemo.theme", systemDark = matchMedia("(prefers-color-scheme: dark)");
+  let savedTheme = null; try { savedTheme = localStorage.getItem(THEME_KEY); } catch (_) {}
+  function applyTheme() {
+    const theme = savedTheme === "dark" || savedTheme === "light" ? savedTheme : (systemDark.matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    const button = document.getElementById("themeToggle");
+    if (button) button.textContent = theme === "dark" ? "☀ Light mode" : "☾ Dark mode";
+  }
+  applyTheme();
+  systemDark.addEventListener("change", applyTheme);
+</script>
 <style>
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
     --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6573; --line: #d8dde4;
-    --accent: #2f6fed; --accent-ink: #ffffff; --ok: #1a7f4b; --warn: #a15c00; --bad: #b3261e;
+    --accent: #2f6fed; --accent-ink: #ffffff; --ok: #177346; --warn: #a15c00; --bad: #b3261e;
     --chip: #eef1f5; --code: #f1f3f6; --focus: #2f6fed;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #14171b; --panel: #1c2026; --ink: #e8ebef; --muted: #9aa4b2; --line: #313842;
-      --accent: #6b9bff; --accent-ink: #0d1117; --ok: #4cc38a; --warn: #e5a53d; --bad: #ff8a80;
-      --chip: #272d35; --code: #14171b; --focus: #8ab0ff;
-    }
+  :root[data-theme=dark] {
+    color-scheme: dark;
+    --bg: #14171b; --panel: #1c2026; --ink: #e8ebef; --muted: #9aa4b2; --line: #313842;
+    --accent: #6b9bff; --accent-ink: #0d1117; --ok: #4cc38a; --warn: #e5a53d; --bad: #ff8a80;
+    --chip: #272d35; --code: #14171b; --focus: #8ab0ff;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
@@ -113,7 +126,10 @@
     <h1>Auto-Ontology on ODBC</h1>
     <div class="sub">The ODBC connector, driven live. Defaults are pre-filled; change anything.</div>
   </div>
-  <div class="row" id="dmBar" aria-live="polite"></div>
+  <div class="row">
+    <div class="row" id="dmBar" aria-live="polite"></div>
+    <button type="button" id="themeToggle"></button>
+  </div>
 </header>
 
 <main>
@@ -733,6 +749,12 @@ $("downloadTtl").addEventListener("click", () => download("owl-ontology.ttl", S.
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
 $("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
 document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); });
+applyTheme();   // now that the button exists, label it
+$("themeToggle").addEventListener("click", () => {
+  savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  try { localStorage.setItem(THEME_KEY, savedTheme); } catch (_) {}
+  applyTheme();
+});
 boot();
 </script>
 </body>
