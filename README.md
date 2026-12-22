@@ -92,6 +92,10 @@ writes the two documents and nothing else; it does not load them anywhere.
 
 - **Base IRI.** Both documents name everything under one address, which starts as a placeholder at `example.com`. Set
   your own before publishing. A row of `Orders` becomes `<base>Orders/10248#this`, and a term `<base>ontology#Orders`.
+- **Table or SQL query.** R2RML can bind a class to a table by name (`rr:tableName`) or to a query (`rr:sqlQuery`), and the
+  page writes either. The two say the same thing about the same rows. The queries select the columns the mapping uses, in
+  the database's own SQL, and are a starting point for filtering, joining or computing: keep the column names the mapping
+  refers to.
 - **What is mapped.** Every table with a primary key: its class, its columns with their datatypes, and its foreign keys as
   joins. Tables whose key includes a foreign key, such as `Order_Details`, which the Ossie converter cannot take, are added
   to the ontology by the same naming rules.
@@ -102,8 +106,12 @@ writes the two documents and nothing else; it does not load them anywhere.
 
 **Tested** by running the mapping of the SQLite Chinook database through [Morph-KGC](https://github.com/morph-kgc/morph-kgc),
 an independent R2RML processor: every table gave one
-instance per row, and every mapped column one value per non-null cell. For Virtuoso, SQL Server, Oracle, PostgreSQL and
-Informix the mapping was checked against the catalog and the ontology, but not run.
+instance per row, and every mapped column one value per non-null cell. The table and SQL query bindings gave identical
+triples. For Virtuoso, SQL Server, Oracle, PostgreSQL and Informix the mapping was checked against the catalog and the
+ontology, but not run through a processor. There the generated queries were run through ODBC instead: all of them returned
+the columns the mapping needs on Virtuoso, SQL Server, Oracle and PostgreSQL. On Informix 8 of 12 did; reading the results
+of the others failed, on `MONEY` columns (the connector does not accept `$10.00` as a decimal) and on one long text column
+(the driver lost its connection). No MySQL mapping has been tested.
 
 ## License
 

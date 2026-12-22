@@ -76,8 +76,33 @@ def _reference(column: str) -> str:
     return "{" + re.sub(r"([\\{}])", r"\\\1", column) + "}"
 
 
-def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None) -> str:
-    """The mapping document. A map without a key has no way to name its rows, so callers leave those out."""
+def select(entry: ClassMap, maps: list[ClassMap], quote: str, identifier_case: Any = None) -> str:
+    """The query that reads what the mapping needs of one table, in the engine's own SQL.
+
+    That is its key, its mapped columns and both ends of its joins: a column another table refers to is needed
+    here even if this table's own map says nothing about it.
+    """
+    columns = [*entry.key, *(column for _, column, _ in entry.values)]
+    mapped = {m.term for m in maps}
+    columns += [child for _, target, pairs in entry.links if target in mapped for child, _ in pairs]
+    columns += [parent for m in maps for _, target, pairs in m.links if target == entry.term for _, parent in pairs]
+    q = quote.strip()
+    names = [table_name(q + c.replace(q, q * 2) + q, q, identifier_case) if q else c for c in dict.fromkeys(columns)]
+    return f"SELECT {', '.join(names)}\nFROM {entry.table}"
+
+
+def _long_text(value: str) -> str:
+    """Text over several lines, left as readable as Turtle allows."""
+    escaped = value.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+    return '"""\n        ' + escaped.replace("\n", "\n        ") + '\n    """'
+
+
+def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, queries: bool = False, quote: str = '"') -> str:
+    """The mapping document. A map without a key has no way to name its rows, so callers leave those out.
+
+    Rows come from each table by name (rr:tableName) or, with *queries*, from a SELECT on it (rr:sqlQuery).
+    *quote* is the engine's own identifier quote, which only the queries use: R2RML's column names take '"'.
+    """
     mapped = {m.term for m in maps}
     out = [
         "@prefix rr: <http://www.w3.org/ns/r2rml#> .",
@@ -87,10 +112,11 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None) -> str:
         "",
     ]
     for m in maps:
+        rows = f"rr:sqlQuery {_long_text(select(m, maps, quote, identifier_case))}" if queries else f"rr:tableName {_text(m.table)}"
         subject = f"{base}{m.term}/" + "/".join(_reference(column_name(k, identifier_case)) for k in m.key) + "#this"
         parts = [
             f"map:{m.term} a rr:TriplesMap",
-            f"    rr:logicalTable [ rr:tableName {_text(m.table)} ]",
+            f"    rr:logicalTable [ {rows} ]",
             f"    rr:subjectMap [ rr:template {_text(subject)} ; rr:class ont:{m.term} ]",
         ]
         for prop, column, datatype in m.values:

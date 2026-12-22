@@ -285,6 +285,7 @@ class Navigator:
         self.lock = threading.RLock()
         self.form: dict[str, Any] = {}
         self.home = ""
+        self.default = ""  # home, when the source chose it rather than the user
         self.dbs: dict[str, Any] = {}
 
     def close(self) -> None:
@@ -293,7 +294,7 @@ class Navigator:
                 db.close()
             except Exception:  # noqa: BLE001
                 pass
-        self.form, self.home, self.dbs = {}, "", {}
+        self.form, self.home, self.default, self.dbs = {}, "", "", {}
 
     def db(self, catalog: str) -> Any:
         """The connector for *catalog*, opened on first use. The caller holds the lock."""
@@ -480,7 +481,7 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
         home = next((n for n in names if n.casefold() == db._catalog.casefold()), db._catalog)
         if home and home not in names:
             names.insert(0, home)
-        NAV.form, NAV.home, NAV.dbs = dict(form), home, {home: db}
+        NAV.form, NAV.home, NAV.default, NAV.dbs = dict(form), home, "" if catalog else home, {home: db}
         return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home,
                 "user": _name(db._getinfo(47))}  # SQL_USER_NAME
 
@@ -625,7 +626,9 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
     label = f"{(form.get('dsn') or form.get('filedsn') or form.get('driver') or 'odbc')}-{catalog or 'default'}"
     with SESSION.lock:
         SESSION.close()
-        db, url = build_connector(form, catalog=catalog, schemas=schemas, label=label)
+        # A connection opens in its default catalog. Some drivers (SQLite) refuse to be told to switch to it.
+        already_there = body.get("fromLookup") and catalog == NAV.default
+        db, url = build_connector(form, catalog=None if already_there else catalog, schemas=schemas, label=label)
         try:
             # Listing every schema reads the whole catalog, which a large one (Oracle's) may never finish,
             # so when the user has named the schemas those are the ones offered.
@@ -1274,6 +1277,7 @@ def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], bas
               if (table := _sql_name(db, (c.table_schema, c.table_name))) in done and (table, c.column_name) not in said]
     return {
         "turtle": r2rml.turtle(usable, base, db._getinfo(28)),  # SQL_IDENTIFIER_CASE
+        "queryTurtle": r2rml.turtle(usable, base, db._getinfo(28), queries=True, quote=db._quote),
         "tables": len(usable), "columns": sum(len(m.values) for m in usable),
         "links": sum(1 for m in usable for _, target, _ in m.links if target in terms), "skipped": skipped, "columnsLeftOut": unsaid,
     }

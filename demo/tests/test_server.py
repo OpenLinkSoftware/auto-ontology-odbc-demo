@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from rdflib import OWL, RDF, Graph, Namespace
+from rdflib.compare import isomorphic
 
 DEMO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEMO))
@@ -290,6 +292,24 @@ def test_each_catalog_has_its_own_connection_and_only_a_few_stay_open(lookups) -
     assert all(d.closed for d in opened)
 
 
+@pytest.mark.parametrize(("opened_with", "chosen", "asked_for"), [("", "main", None), ("", "other", "other"), ("main", "main", "main")])
+def test_ingestion_does_not_ask_for_the_catalog_a_source_opens_in(lookups, monkeypatch: pytest.MonkeyPatch, opened_with: str, chosen: str, asked_for: str | None) -> None:
+    lookups(Driver("main", {"catalogs": [("main",)]}))
+    if opened_with:
+        monkeypatch.setattr(server, "build_connector", lambda *_, **__: (Driver(opened_with, {"catalogs": [(opened_with,)]}), "odbc://"))
+        server.api_open({"form": {"dsn": "X"}, "catalog": opened_with})
+    asked = []
+
+    def build(_: dict, *, catalog: str | None, **__: object) -> None:
+        asked.append(catalog)
+        raise server.ApiError("stop here")
+
+    monkeypatch.setattr(server, "build_connector", build)
+    with pytest.raises(server.ApiError, match="stop here"):
+        server.api_connect({"fromLookup": True, "catalog": chosen})
+    assert asked == [asked_for]
+
+
 def test_browsing_before_connecting_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "NAV", server.Navigator())
     with pytest.raises(server.ApiError, match="Connect first"):
@@ -391,6 +411,48 @@ def test_links_join_on_the_foreign_keys_columns(shop) -> None:
     assert joins(mapping, "Orders_customers") == {("CustomerID", "CustomerID")}
     assert joins(mapping, "Customers_countries") == {("CountryCode", "Code")}  # not Countries' primary key
     assert joins(mapping, "Shipments_order_details") == {("OrderID", "OrderID"), ("LineNo", "LineNo")}  # one key of two columns
+
+
+def test_query_binding_says_the_same_as_table_binding(shop) -> None:
+    result = server.api_ontology({})["r2rml"]
+    tables, queries = (Graph().parse(data=result[k]) for k in ("turtle", "queryTurtle"))
+    sources = {str(q) for q in queries.objects(None, RR.sqlQuery)}
+    assert len(sources) == len(SHOP_KEYS) and not list(queries.objects(None, RR.tableName))
+    tables.remove((None, RR.tableName, None))
+    queries.remove((None, RR.sqlQuery, None))
+    assert isomorphic(tables, queries)
+
+
+def test_each_query_selects_every_column_the_mapping_reads_from_it(shop) -> None:
+    mapping = Graph().parse(data=server.api_ontology({})["r2rml"]["queryTurtle"])
+    selected, needed = {}, {}
+    for m in mapping.subjects(RDF.type, RR.TriplesMap):
+        query = str(mapping.value(mapping.value(m, RR.logicalTable), RR.sqlQuery))
+        assert ";" not in query and server.is_read_only(query, "postgres")[0]
+        names = [c.name for c in server.sqlglot.parse_one(query, read="postgres").expressions]
+        assert len(names) == len(set(names))
+        selected[m] = set(names)
+        template = str(mapping.value(mapping.value(m, RR.subjectMap), RR.template))
+        needed.setdefault(m, set()).update(re.findall(r"{(\w+)}", template))
+        for o in (o for p in mapping.objects(m, RR.predicateObjectMap) for o in mapping.objects(p, RR.objectMap)):
+            needed[m] |= {str(c) for c in mapping.objects(o, RR.column)}
+            for join in mapping.objects(o, RR.joinCondition):
+                needed[m].add(str(mapping.value(join, RR.child)))
+                needed.setdefault(mapping.value(o, RR.parentTriplesMap), set()).add(str(mapping.value(join, RR.parent)))
+    assert len(selected) == len(SHOP_KEYS) and selected == needed
+
+
+def test_queries_quote_as_the_engine_does_and_the_mapping_as_r2rml_does() -> None:
+    entry = r2rml.ClassMap("T", "northwind.`order details`", ["Order ID"], [("T_x", "a\\b", "xsd:string"), ("T_y", 'say """hi', "xsd:string")])
+    mapping = Graph().parse(data=r2rml.turtle([entry], "http://example.com/", 4, queries=True, quote="`"))
+    assert str(next(mapping.objects(None, RR.sqlQuery))).split() == 'SELECT `Order ID`, `a\\b`, `say """hi` FROM northwind.`order details`'.split()
+    assert '"Order ID"' in str(next(mapping.objects(None, RR.template)))
+
+
+def test_a_column_only_another_table_refers_to_is_still_selected() -> None:
+    country = r2rml.ClassMap("Country", "Countries", ["Name"])
+    customer = r2rml.ClassMap("Customer", "Customers", ["ID"], [], [("Customer_country", "Country", [("CountryCode", "Code")])])
+    assert r2rml.select(country, [country, customer], '"', 4) == "SELECT Name, Code\nFROM Countries"
 
 
 def test_columns_without_a_property_are_listed(shop) -> None:

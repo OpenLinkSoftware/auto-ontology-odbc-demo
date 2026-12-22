@@ -305,6 +305,12 @@
           </div>
           <div id="r2rmlNote" hidden>
             <div class="hint" style="margin-top:8px">A W3C <a href="https://www.w3.org/TR/r2rml/" target="_blank" rel="noopener noreferrer">R2RML</a> mapping from these tables to the ontology's terms, for any R2RML processor that can reach this database.</div>
+            <div class="row" role="radiogroup" aria-label="Where the mapping reads rows from" style="margin-top:8px">
+              <span class="sub">Bind each class to</span>
+              <label class="inline"><input type="radio" name="r2rmlRows" value="table" checked> its table (<code>rr:tableName</code>)</label>
+              <label class="inline"><input type="radio" name="r2rmlRows" value="query"> a SQL query (<code>rr:sqlQuery</code>)</label>
+            </div>
+            <div class="hint" id="r2rmlQueryHint" hidden>Each query selects the columns the mapping uses, in this database's own SQL. Edit one to filter, join or compute, keeping the column names the mapping refers to.</div>
             <div id="r2rmlLeftOut"></div>
           </div>
           <pre id="ttl"></pre>
@@ -601,11 +607,13 @@ async function loadOnto() {
   } catch (e) { $("ossieText").textContent = e.message; $("ttl").textContent = e.message; }
 }
 const rdfKind = () => document.querySelector("input[name=rdfDoc]:checked").value;
+const byQuery = () => document.querySelector("input[name=r2rmlRows]:checked").value === "query";
 const leftOut = (title, items) => items.length ? el("details", {}, el("summary", {}, title), el("ul", {}, ...items.map((t) => el("li", {}, t)))) : null;
 function showRdfDoc() {
   const r = S.onto; if (!r) return;
   const mapping = rdfKind() === "r2rml", m = r.r2rml || { turtle: "This recording was made before the demo wrote R2RML.", tables: 0, columns: 0, links: 0, skipped: [], columnsLeftOut: [] };
-  S.ttl = mapping ? m.turtle : r.owl.turtle; $("ttl").textContent = S.ttl; $("r2rmlNote").hidden = !mapping;
+  $("r2rmlQueryHint").hidden = !byQuery();
+  S.ttl = !mapping ? r.owl.turtle : byQuery() ? m.queryTurtle || "This recording was made before the demo wrote SQL query bindings." : m.turtle; $("ttl").textContent = S.ttl; $("r2rmlNote").hidden = !mapping;
   $("ontoStats").textContent = mapping ? `${m.tables} tables · ${m.columns} columns · ${m.links} links`
     : `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
   fill($("r2rmlLeftOut"), leftOut(`${m.skipped.length} tables and views not mapped`, m.skipped.map((t) => `${t.table}: ${t.reason}`)),
@@ -689,12 +697,12 @@ $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.
 $("run").addEventListener("click", runQuery);
 $("resetSql").addEventListener("click", () => { if (S.sampleSql) { $("sql").value = S.sampleSql; S.sqlDirty = false; } });
 copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
-$("downloadTtl").addEventListener("click", () => download(rdfKind() === "r2rml" ? "r2rml-mapping.ttl" : "rdf-ontology.ttl", S.ttl, "text/turtle"));
+$("downloadTtl").addEventListener("click", () => download(rdfKind() === "r2rml" ? (byQuery() ? "r2rml-mapping-sql-query.ttl" : "r2rml-mapping.ttl") : "rdf-ontology.ttl", S.ttl, "text/turtle"));
 $("applyBase").addEventListener("click", applyBase);
 $("baseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") applyBase(); });
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
 $("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
-document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); if (e.target.name === "rdfDoc") showRdfDoc(); });
+document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); if (e.target.name === "rdfDoc" || e.target.name === "r2rmlRows") showRdfDoc(); });
 applyTheme();   // now that the button exists, label it
 $("themeToggle").addEventListener("click", () => {
   savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
