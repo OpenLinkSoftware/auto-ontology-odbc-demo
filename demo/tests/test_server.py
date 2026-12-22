@@ -134,3 +134,131 @@ def test_named_schemas_spare_the_full_listing(monkeypatch: pytest.MonkeyPatch, n
     monkeypatch.setattr(server, "SESSION", server.Session())
     result = server.api_connect({"form": {"dsn": "Oracle"}, "schemas": ["HR"], "schemasNamed": named})
     assert result["schemasAvailable"] == offered
+
+
+# ----------------------------------------------------------------------
+# The object tree: catalog, then schema, then tables, views and procedures
+# ----------------------------------------------------------------------
+
+
+class Driver:
+    """A connector stand-in that answers ODBC catalog calls and records them."""
+
+    dbms_name, dialect, _catalog_in_names = "Test", "postgres", True
+
+    def __init__(self, catalog: str, rows: dict[str, list[tuple]], literal: bool = False) -> None:
+        self._catalog, self.rows, self.literal = catalog, rows, literal
+        self.calls: list[tuple[str, dict[str, str]]] = []
+        self.closed = False
+
+    def _catalog_names(self) -> list[str]:
+        return [r[0] for r in self.rows.get("catalogs", [])]
+
+    def _catalog_args(self) -> dict[str, str]:
+        return {"catalog": self._catalog} if self._catalog else {}
+
+    def _pattern(self, value: str) -> str:
+        return value.replace("_", "\\_")
+
+    def _in_scope(self, catalog: str | None) -> bool:
+        return not catalog or not self._catalog or catalog == self._catalog
+
+    def _table_type(self, raw: str) -> str:
+        return "view" if "VIEW" in raw else "base table"
+
+    def qualify(self, schema: str | None, name: str) -> str:
+        return ".".join(filter(None, (self._catalog, schema, name)))
+
+    def _catalog_rows(self, function: str, *, probe: bool = False, **names: str) -> list[tuple]:
+        self.calls.append((function, names))
+        if names.get("schema") == "%":
+            return self.rows.get("schemas", [])
+        found = self.rows.get(function, [])
+        if isinstance(found, Exception):
+            raise found
+        return [] if self.literal and any("\\" in v for v in names.values() if v) else found
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def tree(monkeypatch: pytest.MonkeyPatch):
+    """Opens the tree on a given driver; other catalogs get a driver of their own."""
+    opened: list[Driver] = []
+
+    def start(first: Driver) -> tuple[dict, list[Driver]]:
+        def build(form: dict, *, catalog: str | None, schemas: object, label: str) -> tuple[Driver, str]:
+            driver = first if not opened else Driver(catalog or "", {"schemas": [(None, "own", None, None)]})
+            opened.append(driver)
+            return driver, "odbc://"
+
+        monkeypatch.setattr(server, "build_connector", build)
+        monkeypatch.setattr(server, "NAV", server.Navigator())
+        monkeypatch.setattr(server, "SESSION", server.Session())
+        return server.api_open({"form": {"dsn": "X"}, "catalog": ""}), opened
+
+    return start
+
+
+def test_connecting_reads_catalogs_and_nothing_below_them(tree) -> None:
+    driver = Driver("Shop", {"catalogs": [("Zoo",), ("Shop",)]})
+    info, _ = tree(driver)
+    assert (info["catalogs"], info["home"]) == (["Shop", "Zoo"], "Shop")
+    assert driver.calls == []
+
+
+def test_objects_are_read_for_one_schema_and_split_by_kind(tree) -> None:
+    rows = [("Shop", "app  ", "Orders", "TABLE"), ("Shop", "app", "Recent", "VIEW"), ("Shop", "app", "Internal", "SYSTEM TABLE"),
+            ("Shop", "other", "Elsewhere", "TABLE"), ("Zoo", "app", "Lions", "TABLE")]
+    driver = Driver("Shop", {"tables": rows})
+    tree(driver)
+    assert server.api_objects({"catalog": "Shop", "schema": "app"}) == {"tables": ["Orders"], "views": ["Recent"], "hidden": 1}
+    assert driver.calls == [("tables", {"catalog": "Shop", "schema": "app"})]
+
+
+def test_names_are_escaped_as_patterns_and_retried_for_a_literal_driver(tree) -> None:
+    driver = Driver("", {"tables": [(None, "my_app", "T", "TABLE")]}, literal=True)
+    tree(driver)
+    assert server.api_objects({"catalog": "", "schema": "my_app"})["tables"] == ["T"]
+    assert [names["schema"] for _, names in driver.calls] == ["my\\_app", "my_app"]
+
+
+def test_an_engine_without_schemas_lists_its_tables_under_none(tree) -> None:
+    driver = Driver("main", {"tables": [("main", None, "Track", "TABLE")]})
+    tree(driver)
+    assert server.api_schemas({"catalog": "main"}) == {"schemas": []}
+    assert server.api_objects({"catalog": "main", "schema": ""})["tables"] == ["Track"]
+
+
+def test_procedures_are_listed_once_per_name(tree) -> None:
+    rows = [("Shop", "app", "f", 1, -1, -1, None, 2), ("Shop", "app", "f", 2, -1, -1, None, 2), ("Shop", "app", "p", 0, -1, -1, None, 1)]
+    tree(Driver("Shop", {"procedures": rows}))
+    listed = server.api_objects({"catalog": "Shop", "schema": "app", "procedures": True})["procedures"]
+    assert listed == [{"name": "f", "kind": "function"}, {"name": "p", "kind": "procedure"}]
+
+
+def test_one_failed_catalog_call_does_not_hide_the_others(tree) -> None:
+    column = ("Shop", "app", "a b", "Id", 4, "INT", 10, 4, 0, 10, 0, None, None, 4, None, None, 1)
+    tree(Driver("Shop", {"columns": [column], "primaryKeys": server.pyodbc.ProgrammingError("42000", "syntax")}))
+    result = server.api_object({"catalog": "Shop", "schema": "app", "name": "a b"})
+    assert [r["Column"] for r in result["structure"]["rows"]] == ["Id"]
+    assert "42000" in result["primaryKeys"]["error"]
+
+
+def test_each_catalog_has_its_own_connection_and_only_a_few_stay_open(tree) -> None:
+    _, opened = tree(Driver("Shop", {"catalogs": [("Shop",)]}))
+    for n in range(7):
+        assert server.api_schemas({"catalog": f"c{n}"}) == {"schemas": ["own"]}
+    assert len(opened) == 8
+    assert [d._catalog for d in opened if d.closed] == ["c0", "c1"]
+    server.NAV.close()
+    assert all(d.closed for d in opened)
+
+
+def test_browsing_before_connecting_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "NAV", server.Navigator())
+    with pytest.raises(server.ApiError, match="Connect first"):
+        server.api_schemas({"catalog": ""})
+    with pytest.raises(server.ApiError, match="Connect first"):
+        server.api_connect({"fromTree": True})

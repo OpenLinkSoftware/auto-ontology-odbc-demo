@@ -286,6 +286,42 @@ class Session:
 SESSION = Session()
 
 
+class Navigator:
+    """The object tree's connections: one per catalog opened, because a connector covers one catalog.
+
+    Separate from SESSION, which holds the catalog as ingestion reads it. The tree asks the driver for one
+    level at a time, so it never lists a whole database.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.form: dict[str, Any] = {}
+        self.home = ""
+        self.dbs: dict[str, Any] = {}
+
+    def close(self) -> None:
+        for db in self.dbs.values():
+            try:
+                db.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.form, self.home, self.dbs = {}, "", {}
+
+    def db(self, catalog: str) -> Any:
+        """The connector for *catalog*, opened on first use. The caller holds the lock."""
+        if not self.dbs:
+            raise ApiError("Connect first.", 409, "NotConnected")
+        if catalog not in self.dbs:
+            others = [name for name in self.dbs if name != self.home]
+            if len(others) >= 5:
+                self.dbs.pop(others[0]).close()
+            self.dbs[catalog], _ = build_connector(self.form, catalog=catalog or None, schemas=None, label=f"tree-{catalog or 'default'}")
+        return self.dbs[catalog]
+
+
+NAV = Navigator()
+
+
 class ApiError(Exception):
     def __init__(self, message: str, status: int = 400, kind: str = "Error") -> None:
         super().__init__(message)
@@ -402,8 +438,163 @@ def api_catalogs(body: dict[str, Any]) -> dict[str, Any]:
         db.close()
 
 
-def api_connect(body: dict[str, Any]) -> dict[str, Any]:
+def _name(value: Any) -> str:
+    """A catalog identifier without the blanks some drivers pad it with."""
+    return str(value if value is not None else "").rstrip(" ")
+
+
+def _listed(db: Any, function: str, schema: str | None, literal: tuple[str, ...] = (), **names: str) -> list[Any]:
+    """Rows of one ODBC catalog call, for one schema of the connector's catalog (None: its tables without a schema).
+
+    The names are search patterns, so they are escaped. A driver that takes them literally finds nothing that
+    way and is asked again with the names as they are. *literal* names arguments that are never patterns.
+    """
+    given = {**({"catalog": db._catalog} if db._catalog else {}), **({"schema": schema} if schema else {}), **names}
+    escaped = {key: value if key in literal else db._pattern(value) for key, value in given.items()}
+
+    def rows(arguments: dict[str, str]) -> list[Any]:
+        return [r for r in db._catalog_rows(function, **arguments) if db._in_scope(r[0]) and _name(r[1]) == (schema or "")]
+
+    found = rows(escaped)
+    return found if found or escaped == given else rows(given)
+
+
+def _driver_call(call: Any) -> Any:
+    try:
+        return call()
+    except pyodbc.Error as exc:
+        raise ApiError(_pyodbc_message(exc), 400, "pyodbc.Error") from exc
+
+
+def api_open(body: dict[str, Any]) -> dict[str, Any]:
+    """Connect for browsing: the catalogs, and nothing below them yet."""
     form = body["form"]
+    catalog = (body.get("catalog") or "").strip()
+    with NAV.lock, SESSION.lock:
+        db, url = build_connector(form, catalog=catalog or None, schemas=None, label="tree")
+        try:
+            names = sorted(set(db._catalog_names()), key=str.casefold)
+        except pyodbc.Error as exc:
+            db.close()
+            raise ApiError(_pyodbc_message(exc), 400, "pyodbc.Error") from exc
+        SESSION.close()
+        NAV.close()
+        home = next((n for n in names if n.casefold() == db._catalog.casefold()), db._catalog)
+        if home and home not in names:
+            names.insert(0, home)
+        NAV.form, NAV.home, NAV.dbs = dict(form), home, {home: db}
+        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home}
+
+
+def api_schemas(body: dict[str, Any]) -> dict[str, Any]:
+    """A catalog's schemas; none when the engine has no such level, as on MySQL and SQLite."""
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        rows = _driver_call(lambda: db._catalog_rows("tables", probe=True, catalog="", schema="%", table=""))
+        return {"schemas": sorted({_name(r[1]) for r in rows} - {""}, key=str.casefold)}
+
+
+def api_objects(body: dict[str, Any]) -> dict[str, Any]:
+    """Tables and views, or procedures, of one schema. Procedures are apart because a schema can hold thousands."""
+    schema = body.get("schema") or None
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        if body.get("procedures"):
+            rows = _driver_call(lambda: _listed(db, "procedures", schema))
+            # An overloaded routine is listed once per signature. PROCEDURE_TYPE 2 is a function.
+            kinds = {_name(r[2]): "function" if len(r) > 7 and r[7] == 2 else "procedure" for r in rows}
+            return {"procedures": [{"name": n, "kind": kinds[n]} for n in sorted(kinds, key=str.casefold)]}
+        rows = _driver_call(lambda: _listed(db, "tables", schema))
+    shown = [r for r in rows if _name(r[3]).upper() not in ("SYSTEM TABLE", "SYSTEM VIEW", "SYNONYM", "ALIAS")]
+    out: dict[str, Any] = {"tables": [], "views": [], "hidden": len(rows) - len(shown)}
+    for r in sorted(shown, key=lambda r: _name(r[2]).casefold()):
+        out["tables" if db._table_type(r[3]) == "base table" else "views"].append(_name(r[2]))
+    return out
+
+
+def _part(call: Any) -> dict[str, Any]:
+    """One tab's rows, or why the driver could not give them, so one failed call does not hide the others."""
+    try:
+        return {"rows": call()}
+    except pyodbc.Error as exc:
+        return {"rows": [], "error": _pyodbc_message(exc)}
+
+
+def _cell(row: Any, index: int) -> Any:
+    value = jsonable(row[index]) if len(row) > index else None
+    return value.rstrip(" ") if isinstance(value, str) else value
+
+
+def api_object(body: dict[str, Any]) -> dict[str, Any]:
+    """One table or view: structure and keys, each straight from its ODBC catalog call."""
+    schema, name = body.get("schema") or None, body["name"]
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        scope = db._catalog_args()
+
+        def columns() -> list[dict[str, Any]]:
+            rows = [r for r in _listed(db, "columns", schema, ("catalog",), table=name) if _name(r[2]) == name]
+            nullable = {0: "NOT NULL", 1: "yes"}
+            return [{"#": _cell(r, 16), "Column": _cell(r, 3), "Type": _cell(r, 5), "Size": _cell(r, 6), "Scale": _cell(r, 8),
+                     "Null": nullable.get(_cell(r, 10), "?"), "Default": _cell(r, 12), "Remarks": _cell(r, 11)} for r in rows]
+
+        def primary() -> list[dict[str, Any]]:
+            rows = db._catalog_rows("primaryKeys", table=name, schema=schema, **scope)
+            return [{"#": _cell(r, 4), "Column": _cell(r, 3), "Key": _cell(r, 5)} for r in rows if db._in_scope(r[0])]
+
+        def dotted(row: Any, start: int) -> str:
+            return ".".join(str(part) for part in (_cell(row, i) for i in range(start, start + 4)) if part)
+
+        def outgoing() -> list[dict[str, Any]]:
+            catalog = {"foreignCatalog": db._catalog} if db._catalog else {}
+            rows = db._catalog_rows("foreignKeys", foreignTable=name, foreignSchema=schema, **catalog)
+            return [{"#": _cell(r, 8), "Column": _cell(r, 7), "References": dotted(r, 0), "Key": _cell(r, 11)} for r in rows]
+
+        def incoming() -> list[dict[str, Any]]:
+            rows = db._catalog_rows("foreignKeys", table=name, schema=schema, **scope)
+            return [{"Referenced by": dotted(r, 4), "Column": _cell(r, 3), "Key": _cell(r, 11)} for r in rows]
+
+        qualified = db.qualify(schema, name)
+        return {"qualified": qualified, "sampleSql": limited_select(db.dialect, qualified, 10), "structure": _part(columns),
+                "primaryKeys": _part(primary), "foreignKeys": _part(outgoing), "referencedBy": _part(incoming)}
+
+
+def api_definition(body: dict[str, Any]) -> dict[str, Any]:
+    """A view's text, where the engine has the standard information_schema.views; ODBC has no call for it."""
+    quoted = {k: (body.get(k) or "").replace("'", "''") for k in ("schema", "name")}
+    where = f" WHERE table_name = '{quoted['name']}'" + (f" AND table_schema = '{quoted['schema']}'" if quoted["schema"] else "")
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        prefixes = [f"{db._quote_name(db._catalog)}."] if db._catalog and db._catalog_in_names else []
+        for prefix in [*prefixes, ""]:
+            try:
+                frame = db.execute(f"SELECT view_definition FROM {prefix}information_schema.views{where}", timeout_s=5)
+            except (pyodbc.Error, StatementTimeout):
+                continue
+            if len(frame) and frame.iloc[0, 0]:
+                return {"definition": str(frame.iloc[0, 0])}
+    return {"definition": None}
+
+
+def api_procedure(body: dict[str, Any]) -> dict[str, Any]:
+    """A procedure's parameters, from SQLProcedureColumns."""
+    name = body["name"]
+    kinds = {1: "in", 2: "in/out", 3: "result column", 4: "out", 5: "returns"}
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+
+        def parameters() -> list[dict[str, Any]]:
+            rows = _listed(db, "procedureColumns", body.get("schema") or None, ("catalog",), procedure=name)
+            return [{"Parameter": _cell(r, 3), "Direction": kinds.get(_cell(r, 4), "?"), "Type": _cell(r, 6), "Size": _cell(r, 7)}
+                    for r in rows if _name(r[2]) == name]
+
+        return {"parameters": _part(parameters)}
+
+
+def api_connect(body: dict[str, Any]) -> dict[str, Any]:
+    form = NAV.form if body.get("fromTree") else body["form"]
+    if not form:
+        raise ApiError("Connect first.", 409, "NotConnected")
     catalog = (body.get("catalog") or "").strip() or None
     schemas = [s for s in body.get("schemas") or [] if s]
     label = f"{(form.get('dsn') or form.get('filedsn') or form.get('driver') or 'odbc')}-{catalog or 'default'}"
@@ -555,17 +746,22 @@ def is_read_only(sql: str, dialect: str) -> tuple[bool, str]:
         return True, ""
 
 
+def _sql_connector() -> Any:
+    """What the SQL box runs on: the tree's first connection, else the one ingestion read from."""
+    return NAV.dbs.get(NAV.home) or _need_session().db
+
+
 def api_query(body: dict[str, Any]) -> dict[str, Any]:
-    s = _need_session()
+    db = _sql_connector()
     sql = (body.get("sql") or "").strip().rstrip(";")
     timeout = max(1.0, min(float(body.get("timeout") or 5), 120.0))
     limit = max(1, min(int(body.get("limit") or 50), ROW_CAP))
-    ok, why = is_read_only(sql, s.db.dialect)
+    ok, why = is_read_only(sql, db.dialect)
     if not ok:
         raise ApiError(why, 400, "NotReadOnly")
     started = time.monotonic()
     try:
-        frame = s.db.execute(sql, timeout_s=timeout)
+        frame = db.execute(sql, timeout_s=timeout)
     except StatementTimeout:
         return {
             "error": f"Stopped by the {timeout:g}s statement timeout. Raise Timeout and run it again, or simplify the query.",
@@ -973,6 +1169,12 @@ def api_rdf_rollback(body: dict[str, Any]) -> dict[str, Any]:
 ROUTES = {
     "/api/env": api_env,
     "/api/catalogs": api_catalogs,
+    "/api/open": api_open,
+    "/api/schemas": api_schemas,
+    "/api/objects": api_objects,
+    "/api/object": api_object,
+    "/api/procedure": api_procedure,
+    "/api/definition": api_definition,
     "/api/connect": api_connect,
     "/api/tables": api_tables,
     "/api/table": api_table,
@@ -1067,6 +1269,7 @@ def main() -> None:
         pass
     finally:
         SESSION.close()
+        NAV.close()
 
 
 if __name__ == "__main__":

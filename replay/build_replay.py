@@ -71,6 +71,24 @@ SHIM = r"""<script>
       case "/api/env": return reply(REC.env);
       case "/api/catalogs": return reply(REC.catalogs);
       case "/api/connect": return reply(REC.connect);
+      // The object tree, answered from the recorded catalog: its schemas and tables, with no other catalog behind it.
+      case "/api/open": return reply({ url: REC.connect.url, dbms: REC.connect.dbms, dialect: REC.connect.dialect, catalogs: REC.catalogs.catalogs, home: REC.connect.catalog });
+      case "/api/schemas": return body.catalog === REC.connect.catalog ? reply({ schemas: REC.connect.schemasAvailable }) : fail(NOT_RECORDED);
+      case "/api/objects": {
+        if (body.procedures) return fail("Procedures were not recorded.");
+        const of = (table) => REC.tables.tables.filter((t) => t.schema === body.schema && (t.type === "base table") === table).map((t) => t.name);
+        return reply({ tables: of(true), views: of(false), hidden: 0 });
+      }
+      case "/api/object": {
+        const t = REC.table[body.schema + "." + body.name]; if (!t) return fail(NOT_RECORDED);
+        const rows = (list) => ({ rows: list });
+        return reply({ qualified: t.qualified, sampleSql: t.sampleSql,
+          structure: rows(t.columns.map((c, i) => ({ "#": i + 1, Column: c.name, Type: c.type, Null: c.nullable === false ? "NOT NULL" : c.nullable ? "yes" : "?" }))),
+          primaryKeys: rows(t.columns.filter((c) => c.pk).map((c, i) => ({ "#": i + 1, Column: c.name }))),
+          foreignKeys: rows(t.columns.filter((c) => c.fk).map((c) => ({ Column: c.name, References: c.fk }))),
+          referencedBy: rows(t.referencedBy.map((r) => ({ "Referenced by": r }))) });
+      }
+      case "/api/definition": { const t = REC.table[body.schema + "." + body.name]; return reply({ definition: t ? t.viewDefinition : null }); }
       case "/api/tables": return reply(REC.tables);
       case "/api/table": { const t = REC.table[body.schema + "." + body.name]; return t ? reply(t) : fail(NOT_RECORDED); }
       case "/api/query": { const q = queries.get(norm(body.sql)); return q ? reply(q) : fail(NOT_RECORDED); }

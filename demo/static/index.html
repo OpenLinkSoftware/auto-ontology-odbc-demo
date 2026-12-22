@@ -117,6 +117,20 @@
   .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .step:last-child { border-bottom: 0; }
   .bad-text { color: var(--bad); } .warn-text { color: var(--warn); }
+  .tree { max-height: 62vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+  .node { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; padding: 4px 6px; border-radius: 6px;
+          text-align: left; font-weight: 400; }
+  .node:hover { background: var(--chip); }
+  .node[aria-selected=true] { background: var(--chip); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
+  .node .twist { flex: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1; }
+  .node .name { overflow-wrap: anywhere; } .node .n { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+  .node.lvl { font-weight: 600; } .node.group { color: var(--muted); }
+  .kids { margin-left: 15px; border-left: 1px solid var(--line); padding-left: 4px; }
+  .treeRow { display: flex; align-items: center; } .treeRow input { flex: 0 0 auto; margin: 0 4px 0 2px; }
+  .treeNote { color: var(--muted); font-size: 12px; padding: 3px 8px; } .treeNote.err { color: var(--bad); }
+  .filters { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 8px; }
+  .filters label { margin: 0 0 3px; }
+  #connBox > summary { font-size: 13px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -135,7 +149,7 @@
 <main>
   <section aria-label="Connection">
     <div class="card">
-      <h2>Connection</h2>
+      <details id="connBox" open><summary id="connSummary">Connection</summary>
 
       <div role="radiogroup" aria-label="Connection form" class="row" id="kindGroup">
         <label class="inline"><input type="radio" name="kind" value="dsn" checked> DSN</label>
@@ -175,17 +189,9 @@
       <div class="hint" id="credInfo"></div>
       <input type="password" id="password" placeholder="Password (kept in memory only)" autocomplete="off" hidden>
 
-      <label for="catalog">Catalog (qualifier)</label>
-      <div class="row">
-        <input class="grow" type="text" id="catalog" list="catalogList" autocomplete="off" placeholder="driver default">
-        <button type="button" id="loadCatalogs">Load catalogs</button>
-      </div>
-      <datalist id="catalogList"></datalist>
-      <div class="hint" id="catalogInfo">One connection covers one catalog, addressed as <code>catalog.schema.table</code>.</div>
-
-      <label for="schemas">Schemas <span class="sub">(optional, comma-separated)</span></label>
-      <input type="text" id="schemas" placeholder="all" autocomplete="off">
-      <div class="hint">Leave empty to list them all after connecting. Name them for a large database such as Oracle, where listing everything can time out.</div>
+      <label for="catalog">Opening catalog <span class="sub">(optional)</span></label>
+      <input type="text" id="catalog" autocomplete="off" placeholder="driver default">
+      <div class="hint">The catalog (qualifier) the tree opens first; the others are listed beside it. Needed only when the DSN has no default.</div>
 
       <label for="dialect">SQL dialect override <span class="sub">(optional)</span></label>
       <input type="text" id="dialect" placeholder="inferred from the engine" autocomplete="off">
@@ -197,20 +203,25 @@
         <button type="button" class="primary" id="connect">Connect</button>
         <button type="button" id="resetForm">Reset to defaults</button>
       </div>
+      </details>
       <div class="status" id="connStatus" role="status" aria-live="polite"></div>
     </div>
 
-    <div class="card" id="schemaCard" hidden>
-      <h2>Schemas</h2>
-      <div class="hint" style="margin-top:0">Pick an allowlist, or none for all, then reconnect. Case-insensitive.</div>
-      <div id="schemaList" class="chips"></div>
-      <div class="row" style="margin-top:10px"><button type="button" id="applySchemas">Apply and reconnect</button></div>
+    <div class="card" id="treeCard" hidden>
+      <h2>Objects</h2>
+      <div class="filters" id="treeFilters">
+        <div data-part="catalog"><label for="fCatalog">Catalog</label><input type="text" id="fCatalog" placeholder="filter" autocomplete="off"></div>
+        <div data-part="schema"><label for="fSchema">Schema</label><input type="text" id="fSchema" placeholder="filter" autocomplete="off"></div>
+        <div data-part="object"><label for="fObject">Object</label><input type="text" id="fObject" placeholder="filter" autocomplete="off"></div>
+      </div>
+      <div class="tree" id="tree" role="tree" aria-label="Catalogs, schemas and objects"></div>
+      <div class="hint">Each level is read when you open it; the filters search what has been read. Tick the schemas to use for the ingest preview and the draft ontology: <b id="scopeText"></b></div>
     </div>
   </section>
 
   <section aria-label="Explore">
     <div class="tabs" role="tablist" id="tabs">
-      <button class="tab" role="tab" aria-selected="true" data-tab="browse" id="t-browse">Browse</button>
+      <button class="tab" role="tab" aria-selected="true" data-tab="browse" id="t-browse">Object</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="sql" id="t-sql">SQL</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="ingest" id="t-ingest">Ingest preview</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="onto" id="t-onto">Draft ontology</button>
@@ -219,18 +230,10 @@
     <div id="emptyState" class="card empty">Choose a data source and press <b>Connect</b>.</div>
 
     <div id="p-browse" hidden>
-      <div class="card">
-        <div class="tiles" id="tiles"></div>
-        <div class="split">
-          <div>
-            <label for="filter" style="margin-top:0">Filter</label>
-            <input type="text" id="filter" placeholder="table name" autocomplete="off">
-            <div class="list" id="tableList" role="listbox" aria-label="Tables" style="margin-top:8px"></div>
-          </div>
-          <div id="tableDetail"><div class="empty">Select a table to see its columns, keys and sample rows.</div></div>
-        </div>
-      </div>
+      <div class="card" id="tableDetail"></div>
     </div>
+
+    <div id="p-scope" class="card" hidden></div>
 
     <div id="p-sql" hidden>
       <div class="card">
@@ -252,6 +255,7 @@
     <div id="p-ingest" hidden>
       <div class="card">
         <h2>Auto-Ontology ingestion, stage by stage</h2>
+        <div class="tiles" id="tiles"></div>
         <div id="stages"></div>
         <div id="parts"></div>
       </div>
@@ -339,6 +343,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const S = { env: null, defaults: null, connected: null, tables: [], selected: null, tab: "browse",
+            nav: null, tree: [], scope: { catalog: "", schemas: new Set() }, extracted: "", sampleSql: "",
             sqlDirty: false, history: [], ttl: "", extractLoaded: false, ontoLoaded: false, busy: false };
 
 function el(tag, props = {}, ...kids) {
@@ -370,7 +375,6 @@ const form = () => ({
   useStored: $("credStored").checked && !$("credStored").disabled, password: $("password").value,
   dialect: $("dialect").value.trim(),
 });
-const namedSchemas = () => $("schemas").value.split(",").map((s) => s.trim()).filter(Boolean);
 const dsnEntry = () => (S.env.dsns || []).find((d) => d.name === $("dsn").value);
 
 function updateForm() {
@@ -399,7 +403,7 @@ function updateForm() {
   q.push("metadata_database=<name>");
   const userinfo = f.user ? encodeURIComponent(f.user) + ":***@" : "";
   $("urlPreview").textContent = `odbc://${userinfo}/?${q.join("&")}`;
-  try { localStorage.setItem("odbcdemo.form", JSON.stringify({ ...f, password: "", useStored: f.useStored, catalog: cat, schemas: $("schemas").value.trim() })); } catch (_) {}
+  try { localStorage.setItem("odbcdemo.form", JSON.stringify({ ...f, password: "", useStored: f.useStored, catalog: cat })); } catch (_) {}
 }
 
 function applyForm(v) {
@@ -407,7 +411,7 @@ function applyForm(v) {
   if (v.dsn) $("dsn").value = v.dsn;
   $("filedsn").value = v.filedsn || ""; if (v.driver) $("driver").value = v.driver;
   $("attributes").value = v.attributes || ""; $("user").value = v.user || "";
-  $("catalog").value = v.catalog || ""; $("schemas").value = v.schemas || ""; $("dialect").value = v.dialect || "";
+  $("catalog").value = v.catalog || ""; $("dialect").value = v.dialect || "";
   updateForm();   // re-evaluate whether the stored credential is allowed for the restored source, before choosing
   ($("credStored").disabled ? $("credTyped") : (v.useStored ? $("credStored") : $("credTyped"))).checked = true;
   $("password").value = "";
@@ -417,80 +421,205 @@ function setStatus(node, text, kind = "") { node.className = "status " + kind; n
 const busy = (node, label) => setStatus(node, el("span", {}, el("span", { class: "spin" }), label));
 
 // ---- connect ------------------------------------------------------------------
-async function connect(schemas = []) {
-  if (S.busy) return; S.busy = true; $("connect").disabled = true; $("applySchemas").disabled = true;
-  busy($("connStatus"), "Connecting and reading the catalog…");
+async function connect() {
+  if (S.busy) return; S.busy = true; $("connect").disabled = true;
+  busy($("connStatus"), "Connecting…");
   try {
-    const info = await api("/api/connect", { form: form(), catalog: $("catalog").value.trim(), schemas, schemasNamed: namedSchemas().length > 0 });
-    S.connected = info; S.selected = null; S.extractLoaded = false; S.ontoLoaded = false;
-    const t = await api("/api/tables", {}); S.tables = t.tables;
-    setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}); catalog read in ${info.extractSeconds}s.`, "ok");
-    $("emptyState").hidden = true; showTab(S.tab);
-    renderTiles(); renderTables(); fill($("tableDetail"), el("div", { class: "empty" }, "Select a table to see its columns, keys and sample rows."));
-    renderSchemas(info); $("sqlDialectNote").textContent = `(dialect ${info.dialect}${info.dialect === "tsql" ? ": TOP n, not LIMIT" : ""})`;
-    if (!S.sqlDirty) $("sql").value = info.sampleSql;
-    $("results").replaceChildren(); setStatus($("queryStatus"), "");
-    if (S.tab === "ingest") loadIngest(); if (S.tab === "onto") loadOnto();
+    const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
+    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, sampleSql: "",
+      scope: { catalog: "", schemas: new Set() } });
+    // An engine that lists no catalogs (Oracle) has one unnamed one, whose level is not shown.
+    S.tree = (info.catalogs.length ? info.catalogs : [""]).map((name) => ({ name, open: false, schemas: null, loading: false, error: "" }));
+    $("connBox").open = false; $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
+    setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
+    $("emptyState").hidden = true; $("treeCard").hidden = false; for (const id of ["fCatalog", "fSchema", "fObject"]) $(id).value = "";
+    fill($("tableDetail"), el("div", { class: "empty" }, "Open a schema in the tree and pick a table, view or procedure."));
+    $("sqlDialectNote").textContent = `(dialect ${info.dialect}${info.dialect === "tsql" ? ": TOP n, not LIMIT" : ""})`;
+    if (!S.sqlDirty) $("sql").value = ""; $("results").replaceChildren(); setStatus($("queryStatus"), "");
+    showTab("browse"); renderTree();
+    const home = S.tree.find((c) => c.name === info.home) || S.tree[0];
+    await openCatalog(home);
+    // Start where there is only one place to start: the sole schema, or the one named like its catalog (Demo.demo).
+    const first = home.schemas && (home.schemas.length === 1 ? home.schemas[0] : home.schemas.find((s) => home.name && s.name.toLowerCase() === home.name.toLowerCase()));
+    if (first) { setScope(home, first, true); await openSchema(first); }
   } catch (e) {
     setStatus($("connStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err");
-  } finally { S.busy = false; $("connect").disabled = false; $("applySchemas").disabled = false; }
+  } finally { S.busy = false; $("connect").disabled = false; }
 }
 
-async function loadCatalogs() {
-  busy($("catalogInfo"), "Listing catalogs…"); $("loadCatalogs").disabled = true;
+// ---- object tree: catalog, then schema, then tables, views and procedures ---------
+const TREE_CAP = 300;   // rows drawn per group; the filters reach the rest
+async function load(node, path, body, take) {
+  if (node.loading) return; node.loading = true; node.error = ""; renderTree();
+  const nav = S.nav;
+  try { const r = await api(path, body); if (nav === S.nav) take(r); }
+  catch (e) { node.error = e.message; }
+  finally { node.loading = false; if (nav === S.nav) renderTree(); }
+}
+async function openCatalog(c) {
+  c.open = true;
+  if (c.schemas) return renderTree();
+  await load(c, "/api/schemas", { catalog: c.name }, (r) => {
+    // No schema level (MySQL, SQLite): one unnamed schema, whose level is not shown.
+    c.schemas = (r.schemas.length ? r.schemas : [""]).map((name) => ({ name, catalog: c.name, open: false, objects: null, loading: false, error: "", groups: { tables: true, views: true },
+      procedures: { items: null, open: false, loading: false, error: "" } }));
+  });
+  if (c.schemas && c.schemas.length === 1 && !c.schemas[0].name) await openSchema(c.schemas[0]);
+}
+async function openSchema(s) {
+  s.open = true;
+  if (s.objects) return renderTree();
+  await load(s, "/api/objects", { catalog: s.catalog, schema: s.name }, (r) => { s.objects = r; });
+}
+async function openProcedures(s) {
+  const p = s.procedures; p.open = true;
+  if (p.items) return renderTree();
+  await load(p, "/api/objects", { catalog: s.catalog, schema: s.name, procedures: true }, (r) => { p.items = r.procedures; });
+}
+const filterText = (id) => $(id).value.trim().toLowerCase();
+const matches = (name, q) => !q || name.toLowerCase().includes(q);
+
+function treeNode(key, label, { open, onclick, extra = "", cls = "", selected = null, title = "" }) {
+  return el("button", { type: "button", class: "node " + cls, role: "treeitem", "data-key": key, title, onclick,
+    ...(open === undefined ? {} : { "aria-expanded": open ? "true" : "false" }), ...(selected === null ? {} : { "aria-selected": selected ? "true" : "false" }) },
+    el("span", { class: "twist", "aria-hidden": "true" }, open === undefined ? "" : open ? "▾" : "▸"), el("span", { class: "name" }, label), el("span", { class: "n" }, extra));
+}
+const treeNote = (text, bad) => el("div", { class: "treeNote" + (bad ? " err" : "") }, text);
+const waiting = () => el("div", { class: "treeNote" }, el("span", { class: "spin" }), "Loading…");
+
+function groupNodes(s, label, kind, items, open, toggle) {
+  const q = filterText("fObject"), key = [s.catalog, s.name, kind].join("\u0001"), hits = items.filter((o) => matches(o.name, q));
+  if (q && !hits.length) return [];
+  const isOpen = open || !!q;
+  return [treeNode(key, label, { open: isOpen, onclick: toggle, cls: "group", extra: q ? `${hits.length} of ${items.length}` : String(items.length) }),
+    isOpen ? el("div", { class: "kids", role: "group" }, ...hits.slice(0, TREE_CAP).map((o) => {
+      const sel = S.selected && S.selected.catalog === s.catalog && S.selected.schema === s.name && S.selected.name === o.name && S.selected.kind === kind;
+      return treeNode(key + "\u0001" + o.name, o.name, { selected: !!sel, extra: o.kind === "function" ? "function" : "", onclick: () => selectObject({ catalog: s.catalog, schema: s.name, name: o.name, kind }) });
+    }), hits.length > TREE_CAP ? treeNote(`${(hits.length - TREE_CAP).toLocaleString()} more: narrow the Object filter.`) : null) : null];
+}
+function schemaBody(s) {
+  if (s.error) return [treeNote(s.error, true)];
+  if (!s.objects) return s.loading ? [waiting()] : [];
+  const named = (list) => list.map((name) => ({ name })), p = s.procedures;
+  const flip = (g) => () => { s.groups[g] = !s.groups[g]; renderTree(); };
+  const q = filterText("fObject"), key = [s.catalog, s.name, "procedures"].join("\u0001");
+  const toggleP = () => { if (p.open) { p.open = false; renderTree(); } else openProcedures(s); };
+  const procs = p.items ? groupNodes(s, "Procedures", "procedures", p.items, p.open, toggleP)
+    : [treeNode(key, "Procedures", { open: p.open, onclick: toggleP, cls: "group", extra: q ? "open to search" : "" }), p.loading ? waiting() : p.error ? treeNote(p.error, true) : null];
+  const out = [...groupNodes(s, "Tables", "tables", named(s.objects.tables), s.groups.tables, flip("tables")), ...groupNodes(s, "Views", "views", named(s.objects.views), s.groups.views, flip("views")), ...procs];
+  if (s.objects.hidden && !q) out.push(treeNote(`${s.objects.hidden} system objects and synonyms not shown.`));
+  return out;
+}
+function scopeBox(c, s) {
+  const label = [c.name, s.name].filter(Boolean).join(".") || "everything";
+  return el("input", { type: "checkbox", "aria-label": `Use ${label} for ingest and ontology`, title: "Use for the ingest preview and draft ontology",
+    ...(S.scope.catalog === c.name && S.scope.schemas.has(s.name) ? { checked: true } : {}), onchange: (e) => setScope(c, s, e.target.checked) });
+}
+function catalogBody(c) {
+  if (c.error) return [treeNote(c.error, true)];
+  if (!c.schemas) return c.loading ? [waiting()] : [];
+  const q = filterText("fSchema"), flat = c.schemas.length === 1 && !c.schemas[0].name;
+  if (flat) return schemaBody(c.schemas[0]);
+  const hits = c.schemas.filter((s) => matches(s.name, q));
+  if (!hits.length) return [treeNote("No schema matches.")];
+  return hits.flatMap((s) => [el("div", { class: "treeRow" }, scopeBox(c, s), treeNode([c.name, s.name].join("\u0001"), s.name, { open: s.open, cls: "lvl",
+    extra: s.objects ? String(s.objects.tables.length + s.objects.views.length) : "", onclick: () => { if (s.open) { s.open = false; renderTree(); } else openSchema(s); } })),
+    s.open ? el("div", { class: "kids", role: "group" }, ...schemaBody(s)) : null]);
+}
+function renderTree() {
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null, top = $("tree").scrollTop;
+  const hasCatalogs = S.tree.some((c) => c.name), hasSchemas = S.tree.some((c) => c.schemas && c.schemas.some((s) => s.name)) || !S.tree.some((c) => c.schemas);
+  // Only the parts this source's names have.
+  document.querySelector("[data-part=catalog]").hidden = !hasCatalogs; document.querySelector("[data-part=schema]").hidden = !hasSchemas;
+  const hits = S.tree.filter((c) => matches(c.name, hasCatalogs ? filterText("fCatalog") : ""));
+  fill($("tree"), ...(hits.length ? hits.flatMap((c) => {
+    if (!c.name) return catalogBody(c);
+    const flat = c.schemas && c.schemas.length === 1 && !c.schemas[0].name;
+    return [el("div", { class: "treeRow" }, flat ? scopeBox(c, c.schemas[0]) : null, treeNode(c.name, c.name, { open: c.open, cls: "lvl",
+      extra: c.schemas && !flat ? `${c.schemas.length} schema${c.schemas.length === 1 ? "" : "s"}` : "", onclick: () => { if (c.open) { c.open = false; renderTree(); } else openCatalog(c); } })),
+      c.open ? el("div", { class: "kids", role: "group" }, ...catalogBody(c)) : null];
+  }) : [treeNote("No catalog matches.")]));
+  $("tree").scrollTop = top;
+  if (focused) { const again = [...$("tree").querySelectorAll(".node")].find((n) => n.dataset.key === focused); if (again) again.focus({ preventScroll: true }); }
+  $("scopeText").textContent = scopeLabel();
+}
+function treeKeys(e) {
+  if (!e.target.classList.contains("node")) return;
+  const nodes = [...$("tree").querySelectorAll(".node")], i = nodes.indexOf(e.target), open = e.target.getAttribute("aria-expanded");
+  const go = (n) => { if (n) { e.preventDefault(); n.focus(); } };
+  if (e.key === "ArrowDown") go(nodes[i + 1]); else if (e.key === "ArrowUp") go(nodes[i - 1]);
+  else if (e.key === "ArrowRight") { if (open === "false") { e.preventDefault(); e.target.click(); } else go(nodes[i + 1]); }
+  else if (e.key === "ArrowLeft") {
+    if (open === "true") { e.preventDefault(); e.target.click(); }
+    else { const kids = e.target.closest(".kids"); if (kids) go(kids.previousElementSibling.matches(".node") ? kids.previousElementSibling : kids.previousElementSibling.querySelector(".node")); }
+  }
+}
+
+// ---- which schemas the ingest preview and ontology read ----------------------------
+const scopeKey = () => S.scope.schemas.size ? JSON.stringify([S.scope.catalog, [...S.scope.schemas].sort()]) : "";
+const scopeLabel = () => S.scope.schemas.size ? [...S.scope.schemas].sort().map((s) => [S.scope.catalog, s].filter(Boolean).join(".") || "everything").join(", ") : "none ticked";
+function setScope(c, s, on) {
+  if (S.scope.catalog !== c.name) S.scope = { catalog: c.name, schemas: new Set() };   // a connection covers one catalog
+  if (on) S.scope.schemas.add(s.name); else S.scope.schemas.delete(s.name);
+  renderTree(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
+}
+async function readScope() {
+  const key = scopeKey(), box = $("p-scope");
+  if (!key) return fill(box, el("div", { class: "empty" }, "Tick one or more schemas in the tree. They are what the ingest preview and the draft ontology read."));
+  if (S.reading) return;   // showTab runs again when it finishes, for whatever is ticked by then
+  S.reading = true; const nav = S.nav;
+  fill(box, el("div", { class: "hint" }, el("span", { class: "spin" }), `Reading tables, columns, views and keys of ${scopeLabel()}…`));
+  let failed = "";
   try {
-    const r = await api("/api/catalogs", { form: form() });
-    $("catalogList").replaceChildren(...r.catalogs.map((c) => el("option", { value: c })));
-    $("catalogInfo").textContent = `${r.catalogs.length} catalogs from ${r.dbms}; the driver's default is “${r.default}”. Type to filter.`;
-  } catch (e) { $("catalogInfo").textContent = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
-  finally { $("loadCatalogs").disabled = false; }
+    const schemas = [...S.scope.schemas].filter(Boolean);
+    const info = await api("/api/connect", { fromTree: true, catalog: S.scope.catalog, schemas, schemasNamed: schemas.length > 0 });
+    const t = await api("/api/tables", {});
+    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false }); renderTiles(); }
+  } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
+  finally { S.reading = false; }
+  if (failed && nav === S.nav && key === scopeKey()) return fill(box, el("div", { class: "status err" }, failed), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
+  if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
 }
-
-function renderSchemas(info) {
-  $("schemaCard").hidden = false;
-  const chosen = new Set(info.schemasSelected.map((s) => s.toLowerCase()));
-  $("schemaList").replaceChildren(...info.schemasAvailable.map((s) => el("label", { class: "inline" },
-    el("input", { type: "checkbox", value: s, ...(chosen.has(s.toLowerCase()) ? { checked: true } : {}) }), s)));
-  if (!info.schemasAvailable.length) $("schemaList").textContent = "No schemas reported.";
-}
-
-// ---- browse -------------------------------------------------------------------
 function renderTiles() {
   const c = S.connected.counts;
   $("tiles").replaceChildren(...[["Tables", c.tables], ["Views", c.views], ["Columns", c.columns], ["Primary keys", c.pks], ["Foreign keys", c.fks]]
-    .map(([k, v]) => el("div", { class: "tile" }, el("b", {}, v), el("span", {}, k))),
-    el("div", { class: "tile" }, el("b", { style: "font-size:15px" }, S.connected.catalog || "default"), el("span", {}, "catalog")));
+    .map(([k, v]) => el("div", { class: "tile" }, el("b", {}, v), el("span", {}, k))));
 }
-function renderTables() {
-  const q = $("filter").value.trim().toLowerCase();
-  const rows = S.tables.filter((t) => !q || t.name.toLowerCase().includes(q) || t.schema.toLowerCase().includes(q));
-  $("tableList").replaceChildren(...(rows.length ? rows.map((t) => {
-    const sel = S.selected && S.selected.schema === t.schema && S.selected.name === t.name;
-    return el("div", { class: "item", role: "option", tabindex: "0", "aria-selected": sel ? "true" : "false", onclick: () => selectTable(t), onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectTable(t); } } },
-      el("span", { class: "name" }, `${t.schema}.${t.name}`),
-      el("span", { class: "row" }, t.type !== "base table" ? el("span", { class: "badge" }, "view") : null,
-        el("span", { class: "badge" }, `${t.columns} cols`)));
-  }) : [el("div", { class: "empty" }, "No matching tables.")]));
+
+// ---- one object --------------------------------------------------------------------
+function partTable(part, none) {
+  if (part.error) return el("div", { class: "status err" }, part.error);
+  if (!part.rows.length) return el("div", { class: "hint" }, none);
+  const heads = Object.keys(part.rows[0]).filter((h) => part.rows.some((r) => r[h] !== null && r[h] !== ""));
+  return el("div", { class: "scroll", style: "max-height:60vh" }, el("table", {}, el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", {}, h)))),
+    el("tbody", {}, ...part.rows.map((r) => el("tr", {}, ...heads.map((h) => el("td", { class: h === "Column" || h === "Parameter" ? "mono" : "" }, r[h] === null ? "" : String(r[h]))))))));
 }
-async function selectTable(t) {
-  S.selected = t; renderTables();
-  fill($("tableDetail"), el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
+async function selectObject(o) {
+  S.selected = o; showTab("browse"); renderTree();
+  const box = $("tableDetail"), body = { catalog: o.catalog, schema: o.schema, name: o.name }, current = () => S.selected === o;
+  fill(box, el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
+  const kind = { tables: "table", views: "view", procedures: "procedure" }[o.kind];
   try {
-    const d = await api("/api/table", { schema: t.schema, name: t.name });
-    const cols = el("table", {}, el("thead", {}, el("tr", {}, ...["Column", "Type", "Null", "Key"].map((h) => el("th", {}, h)))),
-      el("tbody", {}, ...d.columns.map((c) => el("tr", {}, el("td", { class: "mono" }, c.name), el("td", {}, c.type),
-        el("td", {}, c.nullable === false ? "NOT NULL" : c.nullable === true ? "yes" : "?"),
-        el("td", {}, c.pk ? el("span", { class: "badge ok" }, "PK") : null, c.fk ? el("span", { class: "badge", title: "references " + c.fk }, "FK → " + c.fk) : null)))));
-    const sample = el("div", { id: "sampleOut" });
-    fill($("tableDetail"), 
-      el("div", { class: "row", style: "justify-content:space-between" }, el("b", { class: "mono" }, d.qualified),
-        el("span", { class: "row" },
-          el("button", { type: "button", onclick: () => runSample(d, sample) }, "Sample rows"),
-          el("button", { type: "button", onclick: () => { $("sql").value = d.sampleSql; S.sqlDirty = true; showTab("sql"); } }, "Use in SQL tab"))),
-      el("div", { class: "scroll", style: "margin-top:8px" }, cols),
-      d.referencedBy.length ? el("div", { class: "hint" }, "Referenced by: " + d.referencedBy.join(", ")) : null,
-      d.viewDefinition ? el("details", {}, el("summary", {}, "View definition"), el("pre", {}, d.viewDefinition)) : null, sample);
-  } catch (e) { fill($("tableDetail"), el("div", { class: "status err" }, e.message)); }
+    if (o.kind === "procedures") {
+      const d = await api("/api/procedure", body); if (!current()) return;
+      return fill(box, el("div", { class: "row" }, el("b", { class: "mono" }, [o.catalog, o.schema, o.name].filter(Boolean).join(".")), el("span", { class: "badge" }, kind)),
+        el("h2", { style: "margin-top:14px" }, "Parameters"), partTable(d.parameters, "The driver reports no parameters."));
+    }
+    const d = await api("/api/object", body); if (!current()) return;
+    if (!S.sqlDirty) $("sql").value = d.sampleSql; S.sampleSql = d.sampleSql;
+    const out = el("div", { style: "margin-top:10px" }), parts = [["Structure", () => partTable(d.structure, "The driver reports no columns.")],
+      ["Primary key", () => partTable(d.primaryKeys, "No primary key reported.")],
+      ["Foreign keys", () => [partTable(d.foreignKeys, "No foreign keys reported."), el("h2", { style: "margin:14px 0 8px" }, "Referenced by"), partTable(d.referencedBy, "Nothing reported.")]],
+      ["Sample rows", () => { const into = el("div"); runSample(d, into); return into; }]];
+    if (o.kind === "views") parts.push(["Definition", () => { const into = el("div", { class: "hint" }, el("span", { class: "spin" }), "Loading…");
+      api("/api/definition", body).then((r) => fill(into, r.definition ? el("pre", {}, r.definition) : "This engine does not offer the view's text."), (e) => fill(into, e.message)); return into; }]);
+    const tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Object details" });
+    const show = (i) => { [...tabs.children].forEach((b, k) => b.setAttribute("aria-selected", k === i ? "true" : "false")); fill(out, parts[i][1]()); };
+    parts.forEach(([label], i) => tabs.append(el("button", { type: "button", class: "tab", role: "tab", onclick: () => show(i) }, label)));
+    fill(box, el("div", { class: "row", style: "justify-content:space-between;margin-bottom:8px" }, el("span", { class: "row" }, el("b", { class: "mono" }, d.qualified), el("span", { class: "badge" }, kind)),
+      el("button", { type: "button", onclick: () => { $("sql").value = d.sampleSql; S.sqlDirty = false; showTab("sql"); } }, "Use in SQL tab")), tabs, out);
+    show(0);
+  } catch (e) { if (current()) fill(box, el("div", { class: "status err" }, e.message)); }
 }
 async function runSample(d, into) {
   into.replaceChildren(el("div", { class: "hint" }, el("span", { class: "spin" }), "Running…"));
@@ -506,7 +635,7 @@ function resultTable(r) {
       el("tbody", {}, ...r.rows.map((row) => el("tr", {}, ...row.map((v) => el("td", { class: "mono", title: v === null ? "" : String(v) }, v === null ? el("span", { class: "sub" }, "NULL") : clip(v)))))))));
 }
 async function runQuery() {
-  if (!S.connected) return setStatus($("queryStatus"), "Connect first.", "err");
+  if (!S.nav) return setStatus($("queryStatus"), "Connect first.", "err");
   const sql = $("sql").value; busy($("queryStatus"), "Running…"); $("run").disabled = true; $("results").replaceChildren();
   try {
     const r = await api("/api/query", { sql, timeout: $("timeout").value, limit: $("limit").value });
@@ -689,8 +818,12 @@ $("rdfOpen").addEventListener("click", () => { if (S.connected) openRdf(); });
 function showTab(name) {
   S.tab = name;
   for (const b of document.querySelectorAll(".tab")) b.setAttribute("aria-selected", b.dataset.tab === name ? "true" : "false");
-  for (const p of ["browse", "sql", "ingest", "onto"]) $("p-" + p).hidden = !(S.connected && p === name);
-  if (S.connected && name === "ingest") loadIngest(); if (S.connected && name === "onto") loadOnto();
+  const reads = name === "ingest" || name === "onto", ready = !!S.connected && S.extracted === scopeKey();
+  for (const p of ["browse", "sql", "ingest", "onto"]) $("p-" + p).hidden = !(S.nav && p === name && (!reads || ready));
+  $("p-scope").hidden = !(S.nav && reads && !ready);
+  if (!S.nav || !reads) return;
+  if (!ready) return readScope();
+  if (name === "ingest") loadIngest(); else loadOnto();
 }
 
 // ---- boot ---------------------------------------------------------------------------
@@ -719,7 +852,7 @@ async function boot() {
   updateForm();
 }
 
-document.addEventListener("input", (e) => { if (e.target.closest("#connect, main") && e.target.id !== "sql" && e.target.id !== "filter" && e.target.id !== "timeout" && e.target.id !== "limit") updateForm(); });
+document.addEventListener("input", (e) => { if (e.target.closest("#connect, main") && e.target.id !== "sql" && !e.target.closest("#treeCard") && e.target.id !== "timeout" && e.target.id !== "limit") updateForm(); });
 document.addEventListener("change", (e) => {
   if (e.target.name === "kind" && e.target.value === "driver" && !$("attributes").value.trim() && /virtuoso/i.test($("driver").value))
     $("attributes").value = "HOST=localhost:1111\nWideAsUTF16=Yes";   // a working direct-connection default for the local Virtuoso
@@ -727,23 +860,22 @@ document.addEventListener("change", (e) => {
     // Catalog, schemas, user and password belong to the previous source: never carry them to another server.
     const d = dsnEntry(), localVirtuoso = !!(d && d.local && d.virtuoso);
     $("catalog").value = localVirtuoso ? S.defaults.catalog : ""; $("user").value = localVirtuoso ? S.defaults.user : "";
-    $("schemas").value = ""; $("password").value = ""; $("catalogList").replaceChildren();
+    $("password").value = "";
     updateForm();
     if (localVirtuoso && S.defaults.useStored && !$("credStored").disabled) $("credStored").checked = true;
   }
   if (e.target.name === "kind" || e.target.name === "cred" || e.target.id === "dsn" || e.target.id === "driver") updateForm();
 });
-$("connect").addEventListener("click", () => connect(namedSchemas()));
-$("applySchemas").addEventListener("click", () => connect([...document.querySelectorAll("#schemaList input:checked")].map((i) => i.value)));
-$("loadCatalogs").addEventListener("click", loadCatalogs);
+$("connect").addEventListener("click", connect);
 $("resetForm").addEventListener("click", () => { applyForm({ ...S.defaults, useStored: S.defaults.useStored }); $("timeout").value = S.defaults.timeout; $("limit").value = S.defaults.limit; updateForm(); setStatus($("connStatus"), "Defaults restored."); });
 $("tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showTab(b.dataset.tab); });
 $("tabs").addEventListener("keydown", (e) => { if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return; const tabs = [...document.querySelectorAll(".tab")]; const i = tabs.findIndex((t) => t.dataset.tab === S.tab); const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; n.focus(); showTab(n.dataset.tab); });
-$("filter").addEventListener("input", renderTables);
+for (const id of ["fCatalog", "fSchema", "fObject"]) $(id).addEventListener("input", renderTree);
+$("tree").addEventListener("keydown", treeKeys);
 $("sql").addEventListener("input", () => { S.sqlDirty = true; });
 $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runQuery(); } });
 $("run").addEventListener("click", runQuery);
-$("resetSql").addEventListener("click", () => { if (S.connected) { $("sql").value = S.connected.sampleSql; S.sqlDirty = false; } });
+$("resetSql").addEventListener("click", () => { if (S.sampleSql) { $("sql").value = S.sampleSql; S.sqlDirty = false; } });
 copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
 $("downloadTtl").addEventListener("click", () => download("owl-ontology.ttl", S.ttl, "text/turtle"));
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
