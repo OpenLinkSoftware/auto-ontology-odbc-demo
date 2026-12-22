@@ -27,7 +27,6 @@ import sys
 import threading
 import time
 import traceback
-import uuid
 from importlib import metadata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,7 +52,7 @@ from auto_ontology.connectors.registry import (  # noqa: E402
     redact_connection_string,
 )
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
-import rdfviews  # noqa: E402
+import r2rml  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
     convert_auto_ontology_to_ossie_ontology,
@@ -262,19 +261,8 @@ class Session:
         self.meta: dict[str, Any] = {}
         self.extract_seconds = 0.0
         self.cache: dict[str, Any] = {}
-        self.rdf: dict[str, Any] = {}
-
-    def close_rdf(self) -> None:
-        remote = self.rdf.get("remote")
-        if remote is not None:
-            try:
-                remote.db.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self.rdf = {}
 
     def close(self) -> None:
-        self.close_rdf()
         if self.db is not None:
             try:
                 self.db.close()
@@ -382,18 +370,6 @@ def _pyodbc_message(exc: BaseException) -> str:
 # ---------------------------------------------------------------------------
 
 
-DESIGNATED_SERVERS = ["demo.openlinksw.com", "vec.demo.openlinksw.com"]
-
-
-def designated_destinations(dsns: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """The servers the RDF Views option targets, with the SQL port from one of the user's own DSNs if there is one."""
-    out = []
-    for host in DESIGNATED_SERVERS:
-        match = next((d for d in dsns if _host_of(d["address"]) == host and ":" in d["address"]), None)
-        out.append({"label": host, "host": host, "port": match["address"].split(":", 1)[1] if match else "", "dsn": match["name"] if match else ""})
-    return out
-
-
 def connection_policy() -> dict[str, list[str]]:
     """What this deployment approves, for the page to show; the connector is what enforces it."""
 
@@ -440,7 +416,6 @@ def api_env(_: dict[str, Any]) -> dict[str, Any]:
         "policy": connection_policy(),
         "dialects": dialects(),
         "storedCredential": stored_credential_available(),
-        "rdfDestinations": designated_destinations(dsns),
         "defaults": {
             "kind": "dsn",
             "dsn": default,
@@ -880,27 +855,34 @@ def _lit(text: str) -> str:
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def draft_ontology(db: Any, data: dict[str, Any], catalog: str | None) -> str:
-    tables, columns, pks, fks = data["tables"], data["columns"], data["pks"], data["fks"]
+def _sketch_names(data: dict[str, Any]) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str, str], str]]:
+    """The class of each table and the property of each column, as the sketch names them."""
+    tables = data["tables"]
     name_counts = tables["table_name"].value_counts().to_dict() if len(tables) else {}
     cls = {
         (r.table_schema, r.table_name): _local(r.table_name if name_counts[r.table_name] == 1 else f"{r.table_schema}_{r.table_name}")
         for r in tables.itertuples(index=False)
     }
-    fk_cols = {(f.table_schema, f.table_name, f.column_name): f for f in fks.itertuples(index=False)}
-    prop: dict[tuple[str, str, str], str] = {
+    prop = {
         (c.table_schema, c.table_name, c.column_name): f"{cls[(c.table_schema, c.table_name)]}_{_local(c.column_name)}"
-        for c in columns.itertuples(index=False)
+        for c in data["columns"].itertuples(index=False)
         if (c.table_schema, c.table_name) in cls
     }
+    return cls, prop
+
+
+def draft_ontology(db: Any, data: dict[str, Any], catalog: str | None, base: str) -> str:
+    tables, columns, pks, fks = data["tables"], data["columns"], data["pks"], data["fks"]
+    cls, prop = _sketch_names(data)
+    fk_cols = {(f.table_schema, f.table_name, f.column_name): f for f in fks.itertuples(index=False)}
     where = f"{db.database_name}" + (f" (catalog {catalog})" if catalog else "")
     out = [
-        "@prefix : <#> .",
+        f"@prefix : <{base}ontology#> .",
         "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
         "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
         "",
-        "<> a owl:Ontology ;",
+        f"<{base}ontology> a owl:Ontology ;",
         f"    rdfs:label {_lit('Draft ontology of ' + where)}@en ;",
         '    rdfs:comment "A deterministic sketch from the ODBC catalog: tables become classes, columns datatype properties, foreign keys object properties, primary keys owl:hasKey. It is not the LLM-compiled Auto-Ontology semantic layer."@en .',
         "",
@@ -939,6 +921,15 @@ def draft_ontology(db: Any, data: dict[str, Any], catalog: str | None) -> str:
 # --- Ossie ontology: built by Apache Ossie's own Auto-Ontology converter ---------------------------
 
 
+def _plain_type(sql_type: Any) -> Any:
+    """A column type without the words that say how its values are made, which hide it from the Ossie converter.
+
+    SQL Server's driver reports a key as ``int identity`` and Informix's as ``serial``; both are integers.
+    """
+    text = re.sub(r"(?i)\s+(identity|auto_increment|unsigned)\b", "", str(sql_type or "")).strip()
+    return {"serial": "integer", "serial8": "bigint", "bigserial": "bigint"}.get(text.casefold(), text)
+
+
 def native_document(db: Any, data: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """An Auto-Ontology model document (the shape its exporter writes) from the ODBC catalog.
 
@@ -959,7 +950,7 @@ def native_document(db: Any, data: dict[str, Any]) -> tuple[dict[str, Any], list
     for c in data["columns"].sort_values(["table_schema", "table_name", "ordinal_position"]).itertuples(index=False):
         tables[(c.table_schema, c.table_name)]["columns"].append({
             "id": cid(c.table_schema, c.table_name, c.column_name), "name": c.column_name, "description": "",
-            "type": c.data_type, "sample_values": [], "is_nullable": c.is_nullable is not False, "is_unique": False,
+            "type": _plain_type(c.data_type), "sample_values": [], "is_nullable": c.is_nullable is not False, "is_unique": False,
         })
     for k in data["pks"].sort_values("ordinal_position").itertuples(index=False):
         tables[(k.table_schema, k.table_name)]["pk"].append(k.column_name)  # Auto-Ontology stores key column names
@@ -1048,7 +1039,7 @@ _XSD_OF_VALUE_CONCEPT = {
 }
 
 
-def ossie_to_owl(ontology_yaml: str, label: str) -> dict[str, Any]:
+def ossie_to_owl(ontology_yaml: str, label: str, base: str) -> dict[str, Any]:
     """Translate an Ossie ontology document into an RDF ontology, in OWL terms (Turtle).
 
     Concepts become classes; a relationship whose role is a value type (String, Integer, ...) becomes a
@@ -1058,9 +1049,9 @@ def ossie_to_owl(ontology_yaml: str, label: str) -> dict[str, Any]:
     doc = yaml.safe_load(ontology_yaml)
     components = doc.get("ontology") or []
     out = [
-        "@prefix : <#> .", "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+        f"@prefix : <{base}ontology#> .", "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .", "",
-        "<> a owl:Ontology ;", f"    rdfs:label {_lit('RDF ontology for ' + label)}@en ;",
+        f"<{base}ontology> a owl:Ontology ;", f"    rdfs:label {_lit('RDF ontology for ' + label)}@en ;",
         f'    rdfs:comment {_lit("Generated from the Ossie ontology " + str(doc.get("name")) + " by a translation in this demo. Not stored in Auto-Ontology.")}@en .',
         "",
     ]
@@ -1095,125 +1086,234 @@ def ossie_to_owl(ontology_yaml: str, label: str) -> dict[str, Any]:
     return {"turtle": "\n".join(out), "classes": len(components), "datatypeProperties": datatype_props, "objectProperties": object_props}
 
 
-def api_ontology(_: dict[str, Any]) -> dict[str, Any]:
-    s = _need_session()
-    if "ontology" in s.cache:
-        return s.cache["ontology"]
-    result: dict[str, Any] = {}
-    try:
-        result["ossie"] = ossie_documents(s.db, s.data)
-        result["owl"] = {**ossie_to_owl(result["ossie"]["ontology"], s.db.database_name), "derivedFrom": "ossie"}
-    except Exception as exc:  # noqa: BLE001 - the converter can fail on key shapes it does not handle
-        traceback.print_exc()
-        result["ossie"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
-        sketch = draft_ontology(s.db, s.data, s.meta.get("catalog"))
-        result["owl"] = {"turtle": sketch, "classes": sketch.count("a owl:Class"), "datatypeProperties": sketch.count("a owl:DatatypeProperty"),
-                         "objectProperties": sketch.count("a owl:ObjectProperty"), "derivedFrom": "catalog"}
-    s.cache["ontology"] = result
-    return result
+# --- R2RML: the same terms, tied to the tables and columns they came from ----------------------------------
 
 
-# --- RDF Views: prepare (no writes), deploy, roll back ---------------------------------------------------------------------
+def _foreign_keys(data: dict[str, Any]) -> dict[tuple[str, str, str], tuple[tuple[str, str], list[tuple[str, str]]]]:
+    """For each foreign-key column: the table it refers to and the (child, parent) columns to join on.
+
+    The catalog does not say which columns form one key. Those of a table that together cover the whole primary
+    key of the table they refer to, each once, are taken as one; any other column joins on its own.
+    """
+    keys: dict[tuple[str, str], set[str]] = {}
+    for k in data["pks"].itertuples(index=False):
+        keys.setdefault((k.table_schema, k.table_name), set()).add(k.column_name)
+    groups: dict[tuple[tuple[str, str], tuple[str, str]], list[tuple[str, str]]] = {}
+    for f in data["fks"].itertuples(index=False):
+        pairs = groups.setdefault(((f.table_schema, f.table_name), (f.referenced_schema, f.referenced_table)), [])
+        if (f.column_name, f.referenced_column) not in pairs:
+            pairs.append((f.column_name, f.referenced_column))
+    out = {}
+    for (child, parent), pairs in groups.items():
+        whole = len(pairs) > 1 and len({p for _, p in pairs}) == len(pairs) and {p for _, p in pairs} == keys.get(parent)
+        for pair in pairs:
+            out[(*child, pair[0])] = (parent, pairs if whole else [pair])
+    return out
 
 
-def _destination_connector(dest: dict[str, Any], catalog: str):
-    """A connector to the destination server, built from what the user typed (never the stored credential)."""
-    host, port = (dest.get("host") or "").strip(), str(dest.get("port") or "").strip()
-    if dest.get("kind") == "dsn":
-        form = {"kind": "dsn", "dsn": dest.get("dsn", ""), "attributes": dest.get("attributes", "")}
-    else:
-        if not host or not re.fullmatch(r"[A-Za-z0-9.\-]+", host) or not re.fullmatch(r"\d{1,5}", port):
-            raise ApiError("Enter the server's host name and its SQL port.")
-        form = {"kind": "driver", "driver": dest.get("driver") or "OpenLink Virtuoso ODBC Driver (Unicode)",
-                "attributes": f"HOST={host}:{port}\nWideAsUTF16=Yes\n" + (dest.get("attributes") or "")}
-    form.update({"user": (dest.get("user") or "").strip(), "password": dest.get("password") or "", "useStored": False})
-    if not form["user"] or not form["password"]:
-        raise ApiError("Enter the SQL user and password for the destination server; they are held in memory for this session only.")
-    db, _ = build_connector(form, catalog=(catalog or "").strip() or None, schemas=None, label=f"rdfviews-{host or dest.get('dsn')}")
-    return db, form["user"]
+def _keys(data: dict[str, Any]) -> dict[tuple[str, str], list[str]]:
+    out: dict[tuple[str, str], list[str]] = {}
+    for k in data["pks"].sort_values("ordinal_position").itertuples(index=False):
+        out.setdefault((k.table_schema, k.table_name), []).append(k.column_name)
+    return out
 
 
-def _plan_payload(plan: Any) -> dict[str, Any]:
-    cap = 400_000
-    artifacts = {"ontology": plan.tbox, "annotations": plan.annotations, "concepts": plan.concepts_ttl, "views": plan.abox, "rules": plan.rules, "rollback": plan.drop_script}
-    e = plan.effects
+def _sql_name(db: Any, table: tuple[str, str]) -> str:
+    return r2rml.table_name(db.qualify(table[0] or None, table[1]), db._quote, db._getinfo(28))
+
+
+def _maps_from_ossie(db: Any, data: dict[str, Any], ossie: dict[str, Any]) -> dict[tuple[str, str], r2rml.ClassMap]:
+    """Class maps, by table, for the ontology made from Ossie, read off Ossie's own mapping and semantic model."""
+    def same(name: str) -> str:  # WorkOfArt and work_of_art are the same table to Ossie
+        return re.sub(r"[^a-z0-9]", "", name.lower())
+
+    prefix = db.database_name + "."
+    tables = {f"{prefix}{t.table_schema}.{t.table_name}": (t.table_schema, t.table_name) for t in data["tables"].itertuples(index=False)}
+    datasets = {}
+    for d in yaml.safe_load(ossie["semanticModel"]).get("datasets") or []:
+        if d.get("source") in tables:
+            columns = {f["name"]: f["expression"]["nonportable_dialects"][0]["expression"] for f in d.get("fields") or []}
+            datasets[same(d["name"])] = (tables[d["source"]], columns)
+    # Ossie writes the column behind a relationship as dataset.field, in names of its own.
+    where: dict[tuple[str, str], str] = {}
+    for mapped in yaml.safe_load(ossie["mapping"]).get("concept_mappings") or []:
+        for link in mapped.get("link_mappings") or []:
+            for child in link.get("children") or []:
+                if "." in str(child.get("object_mapping", {}).get("expression", "")):
+                    where[(mapped["concept"], child["relationship"])] = child["object_mapping"]["expression"].split(".", 1)[1]
+    keys, foreign, out = _keys(data), _foreign_keys(data), {}
+    unplaced: list[tuple[tuple[str, str], str, str]] = []
+    for concept in yaml.safe_load(ossie["ontology"]).get("ontology") or []:
+        term = _local(concept["concept"])
+        if same(concept["concept"]) not in datasets:
+            continue
+        table, columns = datasets[same(concept["concept"])]
+        entry = r2rml.ClassMap(term, _sql_name(db, table), keys.get(table, []))
+        for rel in concept.get("relationships") or []:
+            role = (rel.get("roles") or [{}])[0].get("concept", "")
+            column = columns.get(where.get((concept["concept"], rel["name"]), rel["name"]))
+            prop = f"{term}_{_local(rel['name'])}"
+            if role in _XSD_OF_VALUE_CONCEPT:
+                if column is not None:
+                    entry.values.append((prop, column, _XSD_OF_VALUE_CONCEPT[role]))
+            elif (*table, column) in foreign:
+                entry.links.append((prop, _local(role), foreign[(*table, column)][1]))
+            else:
+                unplaced.append((table, prop, _local(role)))
+        out[table] = entry
+    # Ossie's mapping leaves out a link that joins on something other than the primary key it refers to
+    # (Artist.CountryCode to Countries.Code). The foreign key itself still says which columns those are.
+    for table, prop, target in unplaced:
+        joined = {child for _, _, pairs in out[table].links for child, _ in pairs}
+        left = [pairs for (*t, column), (parent, pairs) in foreign.items()
+                if tuple(t) == table and column not in joined and parent in out and out[parent].term == target]
+        if len(left) == 1:
+            out[table].links.append((prop, target, left[0]))
+    return out
+
+
+def _snake(name: str) -> str:
+    """A column named the way the Ossie converter names one: ShipVia becomes ship_via."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", name))
+    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower() or "column"
+
+
+def add_tables_ossie_left_out(db: Any, data: dict[str, Any], maps: dict[tuple[str, str], r2rml.ClassMap], excluded: list[dict[str, str]]) -> dict[str, Any]:
+    """Classes for the tables the Ossie converter cannot take, those whose primary key includes a foreign key.
+
+    Named by the same rules, so that a table such as Order_Details is in both the ontology and the mapping.
+    Adds their class maps to *maps* and returns the Turtle for the ontology, with its counts.
+    """
+    names = {e["table"] for e in excluded}
+    tables = [(t.table_schema, t.table_name) for t in data["tables"].itertuples(index=False) if f"{t.table_schema}.{t.table_name}" in names]
+    keys, foreign, taken = _keys(data), _foreign_keys(data), {m.term for m in maps.values()}
+    for table in tables:
+        # A concept as Ossie names one: OrderDetails, from the term "Order Details".
+        term = _local("".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", to_term_name(table[1])) if w))
+        while term in taken:
+            term += "_"
+        taken.add(term)
+        maps[table] = r2rml.ClassMap(term, _sql_name(db, table), keys.get(table, []))
+    out, values, links = [], 0, 0
+    for table in tables:
+        entry, of_column = maps[table], {}
+        columns = data["columns"][(data["columns"]["table_schema"] == table[0]) & (data["columns"]["table_name"] == table[1])]
+        used: set[str] = set()
+        body = []
+        for c in columns.sort_values("ordinal_position").itertuples(index=False):
+            parent, pairs = foreign.get((*table, c.column_name), (None, []))
+            linked = parent in maps
+            name = _snake(parent[1]) if linked else _snake(c.column_name)
+            if linked and any(link[2] is pairs for link in entry.links):
+                of_column[c.column_name] = next(link[0] for link in entry.links if link[2] is pairs)
+                continue  # another column of the same key
+            if name in used:
+                name = _snake(c.column_name) if linked else name
+                while name in used:
+                    name += "_"
+            used.add(name)
+            prop = of_column[c.column_name] = f"{entry.term}_{name}"
+            if linked:
+                entry.links.append((prop, maps[parent].term, pairs))
+                kind, reach = "owl:ObjectProperty", ":" + maps[parent].term
+            else:
+                entry.values.append((prop, c.column_name, xsd_type(c.data_type)))
+                kind, reach = "owl:DatatypeProperty", xsd_type(c.data_type)
+            body += [f":{prop} a {kind}, owl:FunctionalProperty ;", f"    rdfs:domain :{entry.term} ; rdfs:range {reach} ;",
+                     f"    rdfs:label {_lit(name)}@en .", ""]
+        identity = " ".join(dict.fromkeys(f":{of_column[k]}" for k in entry.key if k in of_column))
+        out += [f":{entry.term} a owl:Class ;", f"    rdfs:label {_lit(entry.term)}@en ;",
+                f"    rdfs:comment {_lit(f'Business entity represented by table {table[1]}')}@en" + (f" ;\n    owl:hasKey ( {identity} ) ." if identity else " ."), "", *body]
+        values, links = values + len(entry.values), links + len(entry.links)
+    # A table Ossie did take cannot refer to one it left out, so those links are missing from its side too.
+    for (*child, _), (parent, pairs) in foreign.items():
+        entry = maps.get(tuple(child))
+        if entry is None or tuple(child) in tables or parent not in tables or any(link[2] is pairs for link in entry.links):
+            continue
+        prop = f"{entry.term}_{_snake(parent[1])}"
+        while prop in {name for name, *_ in [*entry.values, *entry.links]}:
+            prop += "_"
+        entry.links.append((prop, maps[parent].term, pairs))
+        links += 1
+        out += [f":{prop} a owl:ObjectProperty, owl:FunctionalProperty ;", f"    rdfs:domain :{entry.term} ; rdfs:range :{maps[parent].term} ;",
+                f"    rdfs:label {_lit(_snake(parent[1]))}@en .", ""]
+    return {"turtle": "\n".join(out), "classes": len(tables), "datatypeProperties": values, "objectProperties": links}
+
+
+def _maps_from_catalog(db: Any, data: dict[str, Any]) -> list[r2rml.ClassMap]:
+    """Class maps for the sketch, which has a class for every table and a property for every column."""
+    cls, prop = _sketch_names(data)
+    keys, foreign = _keys(data), _foreign_keys(data)
+    out = {t: r2rml.ClassMap(name, _sql_name(db, t), keys.get(t, [])) for t, name in cls.items()}
+    for c in data["columns"].itertuples(index=False):
+        column = (c.table_schema, c.table_name, c.column_name)
+        if column not in prop:
+            continue
+        target = foreign.get(column)
+        if target and target[0] in cls:
+            out[column[:2]].links.append((prop[column], cls[target[0]], target[1]))
+        else:
+            out[column[:2]].values.append((prop[column], c.column_name, xsd_type(c.data_type)))
+    return list(out.values())
+
+
+def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], base: str) -> dict[str, Any]:
+    """The mapping, and the tables it leaves out with the reason for each."""
+    usable = [m for m in maps if m.key]
+    done = {m.table for m in usable}
+    keys = _keys(data)
+    skipped = [
+        {"table": f"{t.table_schema}.{t.table_name}".lstrip("."),
+         "reason": "no class in the ontology" if (t.table_schema, t.table_name) in keys else "no primary key to name its rows by"}
+        for t in data["tables"].itertuples(index=False) if _sql_name(db, (t.table_schema, t.table_name)) not in done
+    ]
+    terms = {m.term for m in usable}
+    said = {(m.table, column) for m in usable for _, column, _ in m.values}
+    said |= {(m.table, child) for m in usable for _, _, pairs in m.links for child, _ in pairs}
+    unsaid = [f"{c.table_name}.{c.column_name} ({c.data_type})" for c in data["columns"].itertuples(index=False)
+              if (table := _sql_name(db, (c.table_schema, c.table_name))) in done and (table, c.column_name) not in said]
     return {
-        "planId": plan.id, "protocol": plan.protocol, "host": plan.host, "segment": plan.segment, "tableCount": len(plan.tables),
-        "patterns": rdfviews.iri_patterns(plan), "collisions": plan.collisions, "problems": plan.problems,
-        "effects": {"iriClasses": len(e["iriClasses"]), "quadMaps": len(e["quadMaps"]), "createdViews": e["createdViews"], "droppedViews": e["droppedViews"],
-                    "grants": e["grants"], "mappedTables": e["mappedTables"]},
-        "review": plan.review,
-        "concepts": {"aligned": plan.concepts.get("aligned", 0), "unaligned": plan.concepts.get("unaligned", []), "triples": plan.concepts.get("triples", 0),
-                     "terms": plan.concepts.get("terms", [])[:300], "available": bool(plan.concepts_ttl)},
-        "artifacts": {k: {"text": v[:cap], "size": len(v), "truncated": len(v) > cap} for k, v in artifacts.items()},
+        "turtle": r2rml.turtle(usable, base, db._getinfo(28)),  # SQL_IDENTIFIER_CASE
+        "tables": len(usable), "columns": sum(len(m.values) for m in usable),
+        "links": sum(1 for m in usable for _, target, _ in m.links if target in terms), "skipped": skipped, "columnsLeftOut": unsaid,
     }
 
 
-def api_rdf_plan(_: dict[str, Any]) -> dict[str, Any]:
+def default_base(db: Any, meta: dict[str, Any]) -> str:
+    """A placeholder under example.com, the domain reserved for examples; the page asks for the real one."""
+    parts = [meta.get("catalog") or db._catalog, *(meta.get("schemas") or [])[:1]]
+    return "http://example.com/" + "".join(re.sub(r"[^A-Za-z0-9._-]+", "-", p) + "/" for p in parts if p)
+
+
+def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     s = _need_session()
-    plan = s.rdf.get("plan")
-    return {"plan": _plan_payload(plan) if plan is not None else None, "deployed": s.rdf.get("deployed")}
-
-
-def api_rdf_prepare(body: dict[str, Any]) -> dict[str, Any]:
-    source = _need_session()
-    dest = body.get("dest") or {}
-    segment = (body.get("segment") or "").strip()
-    tables = [t for t in body.get("tables") or [] if t]
-    catalog = (dest.get("catalog") or "").strip()
-    with source.lock:
-        source.close_rdf()
-        db, user = _destination_connector(dest, catalog)
-        try:
-            present = {f"{catalog}.{r.table_schema}.{r.table_name}".casefold() for r in db.get_tables().itertuples(index=False)} if catalog else set()
-            missing = [t for t in tables if present and t.casefold() not in present]
-            if missing:
-                raise ApiError("These tables are not on the destination server: " + ", ".join(missing[:8]) + ("…" if len(missing) > 8 else ""))
-            if "ontology" not in source.cache:
-                api_ontology({})
-            ossie = source.cache["ontology"].get("ossie", {})
-            remote = rdfviews.Remote(db, user)
-            plan = rdfviews.prepare(remote, plan_id=uuid.uuid4().hex, segment=segment, tables=tables,
-                                    ossie_ontology_yaml=None if ossie.get("error") else ossie.get("ontology"), label=source.db.database_name)
-        except rdfviews.RdfViewError as exc:
-            db.close()
-            raise ApiError(str(exc), 400, "RdfViewError") from exc
-        except ApiError:
-            db.close()
-            raise
-        except Exception as exc:  # noqa: BLE001
-            db.close()
-            raise ApiError(_pyodbc_message(exc) if isinstance(exc, pyodbc.Error) else str(exc), 400, type(exc).__name__) from exc
-        source.rdf = {"plan": plan, "remote": remote}
-    return _plan_payload(plan)
-
-
-def _plan_for(body: dict[str, Any]) -> tuple[Session, Any]:
-    s = _need_session()
-    plan = s.rdf.get("plan")
-    if plan is None or plan.id != body.get("planId"):
-        raise ApiError("Prepare again: there is no matching prepared plan.", 409, "NoPlan")
-    if (body.get("confirmHost") or "").strip().casefold() != plan.host.casefold():
-        raise ApiError(f"Type the destination host ({plan.host}) to confirm.", 400, "NotConfirmed")
-    return s, plan
-
-
-def api_rdf_deploy(body: dict[str, Any]) -> dict[str, Any]:
-    s, plan = _plan_for(body)
-    if not (body.get("approveVocabulary") and body.get("confirmIris")):
-        raise ApiError("Approve the vocabulary and confirm the IRI patterns before deploying.", 400, "NotConfirmed")
-    if plan.problems:
-        raise ApiError("The generated scripts have problems: " + "; ".join(plan.problems[:3]), 400, "ScriptProblems")
-    with s.lock:
-        result = rdfviews.deploy(s.rdf["remote"], plan)
-    s.rdf["deployed"] = result["deployed"]
+    try:
+        base = r2rml.base_iri(body.get("base") or default_base(s.db, s.meta))
+    except ValueError as exc:
+        raise ApiError(str(exc), 400, "ValueError") from exc
+    if s.cache.get("ontology", {}).get("base") == base:
+        return s.cache["ontology"]
+    result: dict[str, Any] = {"base": base}
+    try:
+        result["ossie"] = s.cache.get("ossie") or ossie_documents(s.db, s.data)
+        s.cache["ossie"] = result["ossie"]
+        result["owl"] = {**ossie_to_owl(result["ossie"]["ontology"], s.db.database_name, base), "derivedFrom": "ossie"}
+        maps = _maps_from_ossie(s.db, s.data, result["ossie"])
+        added = add_tables_ossie_left_out(s.db, s.data, maps, result["ossie"]["excluded"])
+        result["owl"]["turtle"] += "\n" + added["turtle"]
+        for count in ("classes", "datatypeProperties", "objectProperties"):
+            result["owl"][count] += added[count]
+        maps = list(maps.values())
+    except Exception as exc:  # noqa: BLE001 - the converter can fail on key shapes it does not handle
+        traceback.print_exc()
+        result["ossie"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+        sketch = draft_ontology(s.db, s.data, s.meta.get("catalog"), base)
+        result["owl"] = {"turtle": sketch, "classes": sketch.count("a owl:Class"), "datatypeProperties": sketch.count("a owl:DatatypeProperty"),
+                         "objectProperties": sketch.count("a owl:ObjectProperty"), "derivedFrom": "catalog"}
+        maps = _maps_from_catalog(s.db, s.data)
+    result["r2rml"] = r2rml_mapping(s.db, s.data, maps, base)
+    s.cache["ontology"] = result
     return result
-
-
-def api_rdf_rollback(body: dict[str, Any]) -> dict[str, Any]:
-    s, plan = _plan_for(body)
-    with s.lock:
-        return rdfviews.rollback(s.rdf["remote"], plan)
 
 
 ROUTES = {
@@ -1231,10 +1331,6 @@ ROUTES = {
     "/api/query": api_query,
     "/api/extract": api_extract,
     "/api/ontology": api_ontology,
-    "/api/rdfviews/prepare": api_rdf_prepare,
-    "/api/rdfviews/plan": api_rdf_plan,
-    "/api/rdfviews/deploy": api_rdf_deploy,
-    "/api/rdfviews/rollback": api_rdf_rollback,
 }
 
 

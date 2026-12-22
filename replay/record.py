@@ -4,9 +4,7 @@
 It talks only to the local demo server (default http://127.0.0.1:8765) and holds no credentials: the server reads
 the stored local credential itself when the form says useStored. Run it after connecting the demo to a source.
 
-  python3 record.py [--server http://127.0.0.1:8765] [--dsn NAME] [--catalog Demo] [--plan-file held_plan.json]
-
-Order matters: the held RDF Views plan is read FIRST, because connecting again discards it.
+  python3 record.py [--server http://127.0.0.1:8765] [--dsn NAME] [--catalog Demo]
 """
 import argparse
 import json
@@ -17,7 +15,6 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--server", default="http://127.0.0.1:8765")
 ap.add_argument("--dsn", default="LocalVirtuoso")
 ap.add_argument("--catalog", default="Demo")
-ap.add_argument("--plan-file", default="")
 ap.add_argument("--out", default=str(pathlib.Path(__file__).with_name("recording.json")))
 a = ap.parse_args()
 
@@ -39,10 +36,6 @@ def safe(path, body):
 
 
 rec = {}
-held = call("/api/rdfviews/plan", {})
-if not held.get("plan") and a.plan_file:
-    held = json.loads(pathlib.Path(a.plan_file).read_text())
-rec["plan"] = held.get("plan")
 rec["env"] = call("/api/env")
 form = {"kind": "dsn", "dsn": a.dsn, "filedsn": "", "driver": "", "attributes": "", "user": "", "password": "", "useStored": True}
 rec["catalogs"] = call("/api/catalogs", {"form": form})

@@ -109,13 +109,6 @@
   .note { border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; background: var(--bg); }
   .note.stored { border-left-color: var(--ok); } .note.derived { border-left-color: var(--warn); }
   .note p { margin: 8px 0 0; } .note ul { margin: 6px 0 0 18px; padding: 0; } .note li { margin: 3px 0; }
-  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
-  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-top: 14px; background: var(--panel); }
-  .panel h3 { margin: 0 0 8px; font-size: 14px; }
-  .checks { max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); }
-  .checks label { display: block; margin: 3px 0; font-weight: 500; }
-  .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
-  .step:last-child { border-bottom: 0; }
   .bad-text { color: var(--bad); } .warn-text { color: var(--warn); }
   .objects { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
   .obj { display: block; width: 100%; border: 0; background: none; padding: 5px 8px; border-radius: 6px; text-align: left; overflow-wrap: anywhere; }
@@ -298,41 +291,23 @@
             <p>Generated on demand, as an enhancement. Auto-Ontology's backend has no RDF export. <span id="owlSource"></span>
               It is produced by this demo's code, not by Auto-Ontology, and nothing is saved back.</p>
           </div>
-          <div class="row">
+          <label for="baseIri">Base IRI <span class="sub">(what every term and row is named under)</span></label>
+          <div class="row"><input class="grow" type="text" id="baseIri" autocomplete="off" spellcheck="false"><button type="button" id="applyBase">Apply</button></div>
+          <div class="hint" id="baseHint">example.com is a placeholder. Use an address you control before publishing either document.</div>
+          <div class="row" role="radiogroup" aria-label="RDF document" style="margin-top:12px">
+            <label class="inline"><input type="radio" name="rdfDoc" value="ontology" checked> Ontology</label>
+            <label class="inline"><input type="radio" name="rdfDoc" value="r2rml"> R2RML mapping</label>
+          </div>
+          <div class="row" style="margin-top:8px">
             <span class="badge" id="ontoStats"></span>
             <button type="button" id="copyTtl">Copy</button>
             <button type="button" id="downloadTtl">Download .ttl</button>
-            <button type="button" class="primary" id="rdfOpen">Generate RDF Views</button>
+          </div>
+          <div id="r2rmlNote" hidden>
+            <div class="hint" style="margin-top:8px">A W3C <a href="https://www.w3.org/TR/r2rml/" target="_blank" rel="noopener noreferrer">R2RML</a> mapping from these tables to the ontology's terms, for any R2RML processor that can reach this database.</div>
+            <div id="r2rmlLeftOut"></div>
           </div>
           <pre id="ttl"></pre>
-
-          <div id="rdfPanel" class="panel" hidden>
-            <h3>Generate RDF Views on a Linked Data server</h3>
-            <div class="note derived">
-              <p style="margin-top:0"><b>What this does.</b> It runs your RDF Views pipeline on the destination server: the server generates an ontology, an RDF View over the
-                chosen tables and Linked Data rewrite rules; this page reviews them, adds SKOS annotations, links the RDF concepts above to the generated terms, and deploys
-                the lot only after you approve it. Every thing gets an HTTP IRI on the destination's own host, and the rewrite rules make those IRIs dereferenceable
-                (a description page for browsers, RDF by content negotiation).</p>
-              <p><b>Status.</b> <i>Prepare</i> was run against a local Virtuoso (it writes nothing). <i>Deploy</i> and <i>Roll back</i> have been tested only against a recording stand-in
-                and, with no-op scripts, for transport; they have not been run against demo.openlinksw.com or vec.demo.openlinksw.com. You sign in with your own SQL account; the
-                password stays in this session's memory.</p>
-            </div>
-            <div class="grid2">
-              <div><label for="rdfServer">Destination server</label><select id="rdfServer"></select></div>
-              <div><label for="rdfHost">Host</label><input type="text" id="rdfHost" autocomplete="off"></div>
-              <div><label for="rdfPort">SQL port</label><input type="text" id="rdfPort" inputmode="numeric" autocomplete="off" placeholder="e.g. 1111"></div>
-              <div><label for="rdfCatalog">Catalog holding the tables</label><input type="text" id="rdfCatalog" autocomplete="off"></div>
-              <div><label for="rdfSegment">IRI path segment</label><input type="text" id="rdfSegment" autocomplete="off"></div>
-              <div><label for="rdfUser">SQL user</label><input type="text" id="rdfUser" autocomplete="off"></div>
-              <div><label for="rdfPass">Password</label><input type="password" id="rdfPass" autocomplete="off" placeholder="held in memory only"></div>
-            </div>
-            <label>Tables to map <span class="sub">(the destination must hold the same tables)</span></label>
-            <div class="row" style="margin-bottom:6px"><button type="button" class="link" id="rdfAll">All</button><button type="button" class="link" id="rdfNone">None</button></div>
-            <div class="checks" id="rdfTables"></div>
-            <div class="row" style="margin-top:12px"><button type="button" class="primary" id="rdfPrepare">Prepare (no writes)</button></div>
-            <div class="status" id="rdfStatus" role="status" aria-live="polite"></div>
-            <div id="rdfPlan"></div>
-          </div>
         </div>
       </div>
     </div>
@@ -343,7 +318,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const S = { env: null, defaults: null, connected: null, tables: [], selected: null, tab: "browse",
-            nav: null, schemas: null, lists: {}, kind: "tables", extracted: "", sampleSql: "",
+            nav: null, schemas: null, lists: {}, kind: "tables", extracted: "", sampleSql: "", base: "",
             sqlDirty: false, history: [], ttl: "", extractLoaded: false, ontoLoaded: false, busy: false };
 
 function el(tag, props = {}, ...kids) {
@@ -514,7 +489,7 @@ async function readScope() {
   try {
     const info = await api("/api/connect", { fromLookup: true, catalog: catalogNow(), schemas, schemasNamed: schemas.length > 0 });
     const t = await api("/api/tables", {});
-    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false }); renderTiles(); }
+    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, base: "" }); renderTiles(); }
   } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
   finally { S.reading = false; }
   if (failed && nav === S.nav && key === scopeKey()) return fill(box, el("div", { class: "status err" }, failed), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
@@ -607,7 +582,8 @@ async function loadOnto() {
   if (!S.connected || S.ontoLoaded) return;
   $("ossieText").textContent = "Loading…"; $("ttl").textContent = "Loading…";
   try {
-    const r = await api("/api/ontology", {}); S.ontoLoaded = true; S.onto = r; S.ttl = r.owl.turtle;
+    const r = await api("/api/ontology", { base: S.base }); S.ontoLoaded = true; S.onto = r; $("baseIri").value = r.base || "";
+    $("baseHint").hidden = !/^http:\/\/example\.com\//.test(r.base || "");
     const o = r.ossie;
     if (o.error) {
       S.ossieDocs = {}; $("ossieText").textContent = "The Ossie conversion failed: " + o.error; $("ossieStats").textContent = "conversion failed";
@@ -618,141 +594,32 @@ async function loadOnto() {
       fill($("ossieLimitList"), ...o.limits.map((t) => el("li", {}, t))); $("ossieLimits").hidden = !o.limits.length;
       showOssieDoc();
     }
-    $("ttl").textContent = r.owl.turtle;
-    $("ontoStats").textContent = `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
+    showRdfDoc();
     $("owlSource").textContent = r.owl.derivedFrom === "ossie"
       ? "It is a translation of the Ossie ontology in the other view: concepts become classes, value-typed relationships datatype properties, links object properties, identity owl:hasKey."
       : "The Ossie conversion failed, so this RDF ontology was generated directly from the catalog instead: tables become classes, columns datatype properties, foreign keys object properties.";
   } catch (e) { $("ossieText").textContent = e.message; $("ttl").textContent = e.message; }
 }
+const rdfKind = () => document.querySelector("input[name=rdfDoc]:checked").value;
+const leftOut = (title, items) => items.length ? el("details", {}, el("summary", {}, title), el("ul", {}, ...items.map((t) => el("li", {}, t)))) : null;
+function showRdfDoc() {
+  const r = S.onto; if (!r) return;
+  const mapping = rdfKind() === "r2rml", m = r.r2rml || { turtle: "This recording was made before the demo wrote R2RML.", tables: 0, columns: 0, links: 0, skipped: [], columnsLeftOut: [] };
+  S.ttl = mapping ? m.turtle : r.owl.turtle; $("ttl").textContent = S.ttl; $("r2rmlNote").hidden = !mapping;
+  $("ontoStats").textContent = mapping ? `${m.tables} tables · ${m.columns} columns · ${m.links} links`
+    : `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
+  fill($("r2rmlLeftOut"), leftOut(`${m.skipped.length} tables and views not mapped`, m.skipped.map((t) => `${t.table}: ${t.reason}`)),
+    leftOut(`${m.columnsLeftOut.length} columns not mapped: the ontology has no property for them`, m.columnsLeftOut));
+}
 const ossieKind = () => document.querySelector("input[name=ossieDoc]:checked").value;
 function showOssieDoc() { $("ossieText").textContent = (S.ossieDocs || {})[ossieKind()] || ""; }
+function applyBase() { S.base = $("baseIri").value.trim(); S.ontoLoaded = false; loadOnto(); }
 function showOntoKind(kind) {
   for (const b of document.querySelectorAll("#ontoKinds button")) b.setAttribute("aria-selected", b.dataset.kind === kind ? "true" : "false");
   $("ontoOssie").hidden = kind !== "ossie"; $("ontoOwl").hidden = kind !== "owl";
 }
 const download = (name, text, type) => { const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name }); document.body.append(a); a.click(); a.remove(); };
 const copyButton = (id, get) => $(id).addEventListener("click", async () => { const b = $(id), t = b.textContent; try { await navigator.clipboard.writeText(get()); b.textContent = "Copied"; } catch (_) { b.textContent = "Copy failed"; } setTimeout(() => (b.textContent = t), 1500); });
-
-// ---- RDF Views ----------------------------------------------------------------------------------------
-const RDFV = { plan: null, ready: false };
-const safeHref = (iri) => (/^https?:\/\//i.test(iri) ? iri : null);
-const link = (iri, text) => (safeHref(iri) ? el("a", { href: iri, target: "_blank", rel: "noopener noreferrer" }, text || iri) : el("span", {}, text || iri));
-const baseTables = () => S.tables.filter((t) => t.type === "base table").map((t) => `${S.connected.catalog}.${t.schema}.${t.name}`);
-
-function openRdf() {
-  $("rdfPanel").hidden = false;
-  if (!RDFV.ready) {
-    RDFV.ready = true;
-    fill($("rdfServer"), ...S.env.rdfDestinations.map((d) => el("option", { value: d.host }, d.label)), el("option", { value: "" }, "Other…"));
-    $("rdfServer").addEventListener("change", syncRdfServer); $("rdfAll").addEventListener("click", () => setAllRdf(true)); $("rdfNone").addEventListener("click", () => setAllRdf(false));
-    $("rdfPrepare").addEventListener("click", prepareRdf);
-  }
-  syncRdfServer();
-  $("rdfCatalog").value = S.connected.catalog || "";
-  const seg = (S.connected.catalog || "views").replace(/[^A-Za-z0-9_]/g, "_"); $("rdfSegment").value = /^[A-Za-z_]/.test(seg) ? seg : "_" + seg;
-  fill($("rdfTables"), ...baseTables().map((t) => el("label", {}, el("input", { type: "checkbox", value: t, checked: true }), " " + t)));
-  $("rdfPanel").scrollIntoView({ block: "start" });
-  api("/api/rdfviews/plan", {}).then((r) => { if (r.plan && !RDFV.plan) { RDFV.plan = r.plan; setStatus($("rdfStatus"), `Resumed the plan prepared for ${r.plan.protocol}://${r.plan.host}. Nothing has been written.`, "ok"); renderRdfPlan(r.plan); } }).catch(() => {});
-}
-function syncRdfServer() {
-  const d = S.env.rdfDestinations.find((x) => x.host === $("rdfServer").value);
-  $("rdfHost").value = d ? d.host : ""; $("rdfHost").readOnly = !!d; if (d && d.port) $("rdfPort").value = d.port;
-}
-const setAllRdf = (on) => document.querySelectorAll("#rdfTables input").forEach((i) => (i.checked = on));
-
-async function prepareRdf() {
-  const tables = [...document.querySelectorAll("#rdfTables input:checked")].map((i) => i.value);
-  $("rdfPrepare").disabled = true; busy($("rdfStatus"), "Connecting to the destination and running the generators (nothing is written)…"); fill($("rdfPlan"));
-  try {
-    const plan = await api("/api/rdfviews/prepare", { dest: { kind: "host", host: $("rdfHost").value.trim(), port: $("rdfPort").value.trim(), user: $("rdfUser").value.trim(), password: $("rdfPass").value, catalog: $("rdfCatalog").value.trim() },
-      segment: $("rdfSegment").value.trim(), tables });
-    RDFV.plan = plan; $("rdfPass").value = "";   // the server keeps the session; the page need not
-    setStatus($("rdfStatus"), `Prepared for ${plan.protocol}://${plan.host}: ${plan.tableCount} tables. Nothing has been written.`, "ok"); renderRdfPlan(plan);
-  } catch (e) { setStatus($("rdfStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err"); }
-  finally { $("rdfPrepare").disabled = false; }
-}
-
-function table(headers, rows) {
-  return el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...headers.map((h) => el("th", {}, h)))), el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c) => el("td", { class: "mono" }, c)))))));
-}
-function renderRdfPlan(p) {
-  const e = p.effects, r = p.review, c = p.concepts, blocks = [];
-  blocks.push(el("div", { class: "panel" }, el("h3", {}, "1 · The IRIs this will mint (confirm them)"),
-    table(["Artifact", "IRI"], p.patterns.map((x) => [x.artifact, link(x.iri)]))));
-  const warn = [];
-  p.collisions.forEach((t) => warn.push(el("li", {}, el("span", { class: "badge warn" }, "collision"), " " + t)));
-  p.problems.forEach((t) => warn.push(el("li", {}, el("span", { class: "badge bad" }, "script problem"), " " + t)));
-  if (warn.length) blocks.push(el("div", { class: "note derived" }, el("b", {}, "Check before deploying"), el("ul", {}, ...warn)));
-  blocks.push(el("div", { class: "note derived" }, el("b", {}, `What deploying will change on ${p.host}`), el("ul", {},
-    el("li", {}, `Load the ontology graph (${p.concepts.available ? "generated terms, SKOS annotations, concept ontology and alignment" : "generated terms and SKOS annotations"}).`),
-    el("li", {}, `Create ${e.quadMaps} quad maps and ${e.iriClasses} IRI classes over ${e.mappedTables.length} tables.`),
-    el("li", {}, `Create ${e.createdViews.length} SQL views in the source schema (${e.createdViews.slice(0, 4).join(", ")}${e.createdViews.length > 4 ? ", …" : ""}) and grant select on ${e.grants.length} of them to ${[...new Set(e.grants.map((g) => g.to))].join(", ") || "nobody"}.`),
-    e.droppedViews.length ? el("li", {}, `Drop and recreate ${e.droppedViews.join(", ")}.`) : null,
-    el("li", {}, `Define the virtual directories /${p.segment} and /schemas/${p.segment} with URL rewrite rules.`))));
-
-  const naming = r.naming.length ? table(["Term", "Now", "Convention would give"], r.naming.map((n) => [n.kind, n.name, n.suggested])) : el("div", { class: "hint" }, "All generated term names follow the convention.");
-  const named = r.namedThingCandidates.length ? table(["Property", "Domains"], r.namedThingCandidates.map((n) => [n.name, n.domains.join(", ")])) : el("div", { class: "hint" }, "None found.");
-  blocks.push(el("div", { class: "panel" }, el("h3", {}, "2 · Modeling review"),
-    el("div", { class: "hint", style: "margin-top:0" }, `${r.counts.classes} classes, ${r.counts.datatypeProperties} datatype and ${r.counts.objectProperties} object properties generated.
-      ${r.hasOntologyEntity ? "The ontology has its own owl:Ontology entity." : "No owl:Ontology entity was generated."}`),
-    el("p", {}, el("b", {}, "Names that break UpperCamelCase / lowerCamelCase. "), "The generator derives these from table and column names and they are deployed as generated (the concept ontology below uses conforming names):"), naming,
-    el("p", {}, el("b", {}, "Columns whose values may name a thing "), "(decide whether each should be an object property or stay a literal; this page does not convert them):"), named,
-    el("p", {}, el("b", {}, "SKOS annotations. "), `${r.termsWithoutSkosLabels} generated terms carry no skos:prefLabel or skos:definition; a supplementary file adds them for ${r.annotatedTerms} terms.`),
-    el("p", {}, el("b", {}, "Concept ontology. "), c.available ? `${c.terms.length} terms (${c.triples} triples); ${c.aligned} aligned to generated terms${c.unaligned.length ? `, ${c.unaligned.length} with no generated counterpart` : ""}. ` : "Not available (the Ossie conversion failed).",
-      c.unaligned.length ? el("details", {}, el("summary", {}, "Terms with no alignment"), el("div", { class: "hint" }, c.unaligned.slice(0, 60).join("; "))) : null),
-    el("div", { class: "hint" }, "Not done here: discovery against external vocabularies, alignment to them, and OWL characteristics beyond functional and key. Those remain your approval gate.")));
-
-  const names = { ontology: "Generated ontology (Turtle)", annotations: "SKOS annotations (Turtle)", concepts: "Concept ontology and alignment (Turtle)", views: "RDF View script", rules: "Linked Data rewrite rules", rollback: "Rollback preview (drop script)" };
-  const pre = el("pre", {}), sizeNote = el("span", { class: "badge" });
-  const select = el("select", { id: "rdfArtifact", "aria-label": "Artifact" }, ...Object.entries(names).map(([k, v]) => el("option", { value: k }, v)));
-  const show = () => { const a = p.artifacts[select.value]; pre.textContent = a.text || "(empty)"; sizeNote.textContent = `${a.size.toLocaleString()} characters${a.truncated ? " (showing the first 400,000)" : ""}`; };
-  select.addEventListener("change", show); show();
-  const copy = el("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(p.artifacts[select.value].text); copy.textContent = "Copied"; } catch (_) { copy.textContent = "Copy failed"; } setTimeout(() => (copy.textContent = "Copy"), 1500); } }, "Copy");
-  blocks.push(el("div", { class: "panel" }, el("h3", {}, "3 · The artifacts, exactly as they will run"), el("div", { class: "row" }, select, sizeNote, copy), pre));
-
-  const approve = el("input", { type: "checkbox", id: "rdfApprove" }), iris = el("input", { type: "checkbox", id: "rdfIris" });
-  const typed = el("input", { type: "text", id: "rdfTyped", placeholder: p.host, autocomplete: "off", "aria-label": "Type the destination host to confirm" });
-  const go = el("button", { type: "button", class: "primary", id: "rdfDeploy", disabled: true }, "Deploy to " + p.host);
-  const refresh = () => { go.disabled = !(approve.checked && iris.checked && typed.value.trim().toLowerCase() === p.host.toLowerCase() && !p.problems.length); };
-  [approve, iris, typed].forEach((n) => n.addEventListener("input", refresh));
-  const results = el("div", { id: "rdfResults" });
-  go.addEventListener("click", () => deployRdf(approve.checked, iris.checked, typed.value, results));
-  blocks.push(el("div", { class: "panel" }, el("h3", {}, "4 · Approve and deploy"),
-    el("label", { class: "inline", style: "display:flex" }, approve, "I have reviewed the vocabulary and the review above, and approve it for deployment."),
-    el("label", { class: "inline", style: "display:flex;margin-top:6px" }, iris, "I confirm the IRI patterns in step 1."),
-    el("label", { for: "rdfTyped" }, `Type the destination host (${p.host}) to confirm`), typed,
-    el("div", { class: "row", style: "margin-top:10px" }, go), results));
-  fill($("rdfPlan"), ...blocks);
-}
-
-async function deployRdf(approve, iris, typed, out) {
-  const go = $("rdfDeploy"); go.disabled = true; fill(out, el("div", { class: "status" }, el("span", { class: "spin" }), "Deploying to " + RDFV.plan.host + "…"));
-  try {
-    const r = await api("/api/rdfviews/deploy", { planId: RDFV.plan.planId, approveVocabulary: approve, confirmIris: iris, confirmHost: typed });
-    renderDeployResult(r, out);
-  } catch (e) { fill(out, el("div", { class: "status err" }, `${e.kind ? e.kind + ": " : ""}${e.message}`)); go.disabled = false; }
-}
-
-function renderDeployResult(r, out) {
-  const rows = r.steps.map((s) => el("div", { class: "step" }, el("span", { class: "badge " + (s.status === "ok" ? "ok" : s.status === "gap" ? "warn" : "bad") }, s.status), el("b", {}, s.name),
-    el("span", { class: "sub" }, typeof s.detail === "string" ? s.detail.slice(0, 300) : "")));
-  const parts = [el("div", { class: "note " + (r.deployed ? "stored" : "derived") }, el("b", {}, r.deployed ? "Deployed." : "Stopped at a failed step; nothing after it ran."), " ", r.deployed ? "Check the verification below." : "Review the step, then roll back if anything was partly applied."), ...rows];
-  const v = r.verification || {};
-  if (v.samples && v.samples.length) parts.push(el("h3", { style: "margin-top:14px" }, "Entity sample (from a live query)"),
-    table(["Entity type", "Sample entity", "Describe", "Count"], v.samples.map((x) => [link(x.type), link(x.sample), link(x.describe, "describe"), x.count])));
-  if (v.dereferenced && v.dereferenced.length) parts.push(el("h3", { style: "margin-top:14px" }, "Dereference check (this machine asked each IRI for RDF)"),
-    table(["IRI", "Result", "Content type"], v.dereferenced.map((d) => [link(d.iri), d.ok ? "RDF returned" : `gap: ${d.status ?? "no answer"} ${d.error || ""}`, d.contentType || ""])));
-  const typed = el("input", { type: "text", placeholder: RDFV.plan.host, "aria-label": "Type the destination host to roll back", autocomplete: "off" });
-  const rb = el("button", { type: "button", disabled: true }, "Roll back");
-  typed.addEventListener("input", () => (rb.disabled = typed.value.trim().toLowerCase() !== RDFV.plan.host.toLowerCase()));
-  const rbOut = el("div", {});
-  rb.addEventListener("click", async () => { rb.disabled = true; try { const x = await api("/api/rdfviews/rollback", { planId: RDFV.plan.planId, confirmHost: typed.value }); fill(rbOut, ...x.steps.map((s) => el("div", { class: "step" }, el("span", { class: "badge " + (s.status === "ok" ? "ok" : "bad") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, String(s.detail).slice(0, 200)))), el("div", { class: "hint" }, "Left in place: " + x.left.join("; "))); } catch (err) { fill(rbOut, el("div", { class: "status err" }, err.message)); } });
-  parts.push(el("div", { class: "panel" }, el("h3", {}, "Roll back"), el("div", { class: "hint", style: "margin-top:0" }, "Drops the quad maps and IRI classes, clears the ontology graph and removes the two virtual directories. The rewrite rule lists and any SQL views the drop script does not cover stay."),
-    el("div", { class: "row", style: "margin-top:8px" }, typed, rb), rbOut));
-  fill(out, ...parts);
-}
-$("rdfOpen").addEventListener("click", () => { if (S.connected) openRdf(); });
 
 // ---- tabs ------------------------------------------------------------------------
 function showTab(name) {
@@ -822,10 +689,12 @@ $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.
 $("run").addEventListener("click", runQuery);
 $("resetSql").addEventListener("click", () => { if (S.sampleSql) { $("sql").value = S.sampleSql; S.sqlDirty = false; } });
 copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
-$("downloadTtl").addEventListener("click", () => download("rdf-ontology.ttl", S.ttl, "text/turtle"));
+$("downloadTtl").addEventListener("click", () => download(rdfKind() === "r2rml" ? "r2rml-mapping.ttl" : "rdf-ontology.ttl", S.ttl, "text/turtle"));
+$("applyBase").addEventListener("click", applyBase);
+$("baseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") applyBase(); });
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
 $("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
-document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); });
+document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); if (e.target.name === "rdfDoc") showRdfDoc(); });
 applyTheme();   // now that the button exists, label it
 $("themeToggle").addEventListener("click", () => {
   savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

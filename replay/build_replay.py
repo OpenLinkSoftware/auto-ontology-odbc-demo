@@ -3,8 +3,7 @@
 
   python3 build_replay.py [--recording recording.json] [--page ../demo/static/index.html] [--out FILE]
 
-Nothing in the output talks to a server. Connect, Prepare and Deploy replay what was recorded; Roll back was never run
-on a live server and says so.
+Nothing in the output talks to a server.
 """
 import argparse
 import json
@@ -34,19 +33,7 @@ text = json.dumps(rec)
 text = text.replace("LocalVirtuoso", DSN)
 rec = json.loads(text)
 
-# ---- the recorded deployment to demo.openlinksw.com: exactly what the page reported ---------------------
-rec["deploy"] = {
-    "deployed": False,
-    "steps": [
-        {"name": "This is a replay", "status": "gap", "detail": "Nothing was sent anywhere. This is the deployment to demo.openlinksw.com as it happened."},
-        {"name": "Validate the generated scripts", "status": "ok", "detail": "no unresolved placeholders or empty arguments"},
-        {"name": "Load the generated ontology", "status": "ok", "detail": "1 statements ran in the ontology graph"},
-        {"name": "Load the SKOS annotations", "status": "ok", "detail": "1 statements ran in the ontology graph"},
-        {"name": "Load the concept ontology and its alignment", "status": "ok", "detail": "1 statements ran in the ontology graph"},
-        {"name": "Run the RDF View script", "status": "failed", "detail": "statement 20: 42S02 SQ025: The target name is a table"},
-    ],
-    "verification": {},
-}
+rec.pop("plan", None)  # of the Virtuoso RDF Views deployment the demo once had
 
 payload = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
 for bad in ("/Users/", "kidehen", "LocalVirtuoso", "Local Virtuoso", "Keychain", "uriburner.com:1113"):
@@ -96,10 +83,6 @@ SHIM = r"""<script>
       case "/api/query": { const q = queries.get(norm(body.sql)); return q ? reply(q) : fail(NOT_RECORDED); }
       case "/api/extract": return reply(REC.extract);
       case "/api/ontology": return reply(REC.ontology);
-      case "/api/rdfviews/plan": return reply({ plan: REC.plan, deployed: false });
-      case "/api/rdfviews/prepare": return reply(REC.plan);
-      case "/api/rdfviews/deploy": return reply(REC.deploy);
-      case "/api/rdfviews/rollback": return fail("Roll back was never run against a live server, so there is no recording of it.");
       default: return fail("Not available in the replay: " + path);
     }
   };
@@ -114,8 +97,7 @@ SHIM = r"""<script>
 
 BANNER = """<div id="replayBanner" role="note" style="position:sticky;top:0;z-index:50;background:#fff7e6;color:#5b3a00;border-bottom:2px solid #f0b429;padding:10px 16px;font:500 14px/1.45 Inter,system-ui,sans-serif">
 <b>View-only replay of a recorded run.</b> Nothing on this page connects to a database or a server, and nothing you type is sent anywhere.
-Connect, Prepare and Deploy replay what was recorded: the Demo catalog of a local Virtuoso, and the deployment to demo.openlinksw.com as it happened,
-which stopped at a failed step. To try your own data sources, run the demo yourself. Part of the collection <a href="auto-ontology-odbc-connector-what-why-how-claude_sonnet_5_5-1.html" target="_blank" rel="noopener noreferrer">Any database with an ODBC driver can now feed Auto-Ontology</a>.</div>"""
+Connect replays what was recorded: the Demo catalog of a local Virtuoso. To try your own data sources, run the demo yourself. Part of the collection <a href="auto-ontology-odbc-connector-what-why-how-claude_sonnet_5_5-1.html" target="_blank" rel="noopener noreferrer">Any database with an ODBC driver can now feed Auto-Ontology</a>.</div>"""
 
 page = pathlib.Path(a.page).read_text()
 i = page.index("<script>")

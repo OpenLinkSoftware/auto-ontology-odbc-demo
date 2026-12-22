@@ -8,10 +8,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from rdflib import OWL, RDF, Graph, Namespace
 
 DEMO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEMO))
 
+import r2rml  # noqa: E402
 import server  # noqa: E402
 
 VIRTUOSO = "OpenLink Virtuoso ODBC Driver (Unicode)"
@@ -80,13 +82,6 @@ def test_a_dsn_cannot_be_redirected_with_the_script_defaults(sent: list[str], mo
     monkeypatch.setenv("ODBC_DSN_ATTRIBUTES", script_environment()["ODBC_DSN_ATTRIBUTES"])
     assert "Host" in attempt(kind="dsn", dsn="Prod", attributes="Host=elsewhere.example")
     assert sent == []
-
-
-def test_the_rdf_views_destination_works_with_the_script_defaults(sent: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", script_environment()["ODBC_ALLOWED_DRIVERS"])
-    with pytest.raises(server.ApiError, match="not connecting"):
-        server._destination_connector({"host": "localhost", "port": "1111", "user": "u", "password": "p"}, "Demo")
-    assert len(sent) == 1 and "HOST=localhost:1111" in sent[0]
 
 
 def script_environment(**overrides: str) -> dict[str, str]:
@@ -311,3 +306,128 @@ def test_every_dialect_offered_is_one_the_connector_and_sqlglot_know() -> None:
         server.sqlglot.parse_one("SELECT 1", read=name)
     assert {name for name, d in offered.items() if d["inferred"]} == {dialect for _, dialect in _DBMS_DIALECTS}
     assert not server._NOT_SQL & set(offered)
+
+
+# ----------------------------------------------------------------------
+# The RDF ontology and its R2RML mapping
+# ----------------------------------------------------------------------
+
+RR = Namespace("http://www.w3.org/ns/r2rml#")
+SHOP = {
+    "Customers": [("CustomerID", "varchar"), ("CompanyName", "varchar"), ("CountryCode", "varchar")],
+    "Countries": [("Name", "varchar"), ("Code", "varchar")],
+    "Orders": [("OrderID", "int identity"), ("CustomerID", "varchar"), ("OrderDate", "datetime")],
+    "Order_Details": [("OrderID", "integer"), ("LineNo", "integer"), ("Quantity", "smallint")],
+    "Shipments": [("ShipmentID", "integer"), ("OrderID", "integer"), ("LineNo", "integer"), ("Photo", "blob")],
+    "OrderTotals": [("Total", "decimal")],
+}
+SHOP_KEYS = {"Customers": ["CustomerID"], "Countries": ["Name"], "Orders": ["OrderID"], "Order_Details": ["OrderID", "LineNo"], "Shipments": ["ShipmentID"]}
+SHOP_LINKS = [("Orders", "CustomerID", "Customers", "CustomerID"), ("Customers", "CountryCode", "Countries", "Code"), ("Order_Details", "OrderID", "Orders", "OrderID"),
+              ("Shipments", "OrderID", "Order_Details", "OrderID"), ("Shipments", "LineNo", "Order_Details", "LineNo")]
+
+
+@pytest.fixture
+def shop(monkeypatch: pytest.MonkeyPatch) -> server.Session:
+    """A session holding a small catalog, as ingestion would have read it."""
+    frame = server.pd.DataFrame
+
+    class Database:
+        database_name, dialect, _catalog, _quote = "shop", "postgres", "", '"'
+
+        def qualify(self, schema: str | None, name: str) -> str:
+            return f'"{schema}"."{name}"'
+
+        def _getinfo(self, _: int) -> int:
+            return 4  # names keep their case
+
+    session = server.Session()
+    session.db, session.meta = Database(), {"catalog": None, "schemas": ["app"]}
+    session.data = {
+        "tables": frame([("app", t, "view" if t == "OrderTotals" else "base table") for t in SHOP], columns=["table_schema", "table_name", "table_type"]),
+        "columns": frame([("app", t, c, kind, None, n) for t, cs in SHOP.items() for n, (c, kind) in enumerate(cs, 1)],
+                         columns=["table_schema", "table_name", "column_name", "data_type", "is_nullable", "ordinal_position"]),
+        "pks": frame([("app", t, c, n) for t, cs in SHOP_KEYS.items() for n, c in enumerate(cs, 1)], columns=["table_schema", "table_name", "column_name", "ordinal_position"]),
+        "fks": frame([("app", t, c, "app", rt, rc) for t, c, rt, rc in SHOP_LINKS],
+                     columns=["table_schema", "table_name", "column_name", "referenced_schema", "referenced_table", "referenced_column"]),
+    }
+    monkeypatch.setattr(server, "SESSION", session)
+    return session
+
+
+def graphs(result: dict) -> tuple[Graph, Graph]:
+    return Graph().parse(data=result["owl"]["turtle"]), Graph().parse(data=result["r2rml"]["turtle"])
+
+
+def joins(mapping: Graph, prop: str) -> set[tuple[str, str]]:
+    ont = Namespace("http://example.com/app/ontology#")
+    objects = [o for m in mapping.subjects(RR.predicate, ont[prop]) for o in mapping.objects(m, RR.objectMap)]
+    assert len(objects) == 1, prop
+    return {(str(mapping.value(j, RR.child)), str(mapping.value(j, RR.parent))) for j in mapping.objects(objects[0], RR.joinCondition)}
+
+
+@pytest.mark.parametrize("converter_fails", [False, True])
+def test_the_mapping_uses_only_terms_the_ontology_declares(shop, monkeypatch: pytest.MonkeyPatch, converter_fails: bool) -> None:
+    if converter_fails:
+        monkeypatch.setattr(server, "ossie_documents", lambda *_: (_ for _ in ()).throw(RecursionError("loop")))
+    result = server.api_ontology({})
+    assert result["owl"]["derivedFrom"] == ("catalog" if converter_fails else "ossie")
+    ontology, mapping = graphs(result)
+    used = set(mapping.objects(None, RR["class"])) | set(mapping.objects(None, RR.predicate))
+    assert used and used <= set(ontology.subjects(RDF.type, None))
+    tables = {str(t) for t in mapping.objects(None, RR.tableName)}
+    assert tables == {f"app.{t}" for t in SHOP_KEYS}
+    assert result["r2rml"]["skipped"] == [{"table": "app.OrderTotals", "reason": "no primary key to name its rows by"}]
+
+
+def test_a_table_the_converter_cannot_take_is_in_both_documents(shop) -> None:
+    ontology, mapping = graphs(server.api_ontology({}))
+    ont = Namespace("http://example.com/app/ontology#")
+    assert (ont.OrderDetails, RDF.type, OWL.Class) in ontology
+    assert "http://example.com/app/OrderDetails/{OrderID}/{LineNo}#this" in {str(t) for t in mapping.objects(None, RR.template)}
+
+
+def test_links_join_on_the_foreign_keys_columns(shop) -> None:
+    _, mapping = graphs(server.api_ontology({}))
+    assert joins(mapping, "Orders_customers") == {("CustomerID", "CustomerID")}
+    assert joins(mapping, "Customers_countries") == {("CountryCode", "Code")}  # not Countries' primary key
+    assert joins(mapping, "Shipments_order_details") == {("OrderID", "OrderID"), ("LineNo", "LineNo")}  # one key of two columns
+
+
+def test_columns_without_a_property_are_listed(shop) -> None:
+    assert server.api_ontology({})["r2rml"]["columnsLeftOut"] == ["Shipments.Photo (blob)"]
+
+
+def test_both_documents_move_with_the_base_iri(shop) -> None:
+    result = server.api_ontology({"base": "https://data.example.org/shop"})
+    assert result["base"] == "https://data.example.org/shop/"
+    for text in (result["owl"]["turtle"], result["r2rml"]["turtle"]):
+        assert "https://data.example.org/shop/ontology#" in text and "example.com" not in text
+
+
+@pytest.mark.parametrize("base", ["shop", "ftp://x/", "http://", "http://a b/", 'http://x/">', "javascript:alert(1)", "http://x/<y>"])
+def test_a_bad_base_iri_is_refused(shop, base: str) -> None:
+    with pytest.raises(server.ApiError, match="base IRI"):
+        server.api_ontology({"base": base})
+
+
+@pytest.mark.parametrize(
+    ("name", "identifier_case", "expected"),
+    [("OrderID", 4, "OrderID"), ("OrderID", 2, '"OrderID"'), ("ORDER_ID", 1, "ORDER_ID"), ("order", 4, '"order"'), ("Unit Price", 4, '"Unit Price"'), ('a"b', 4, '"a""b"')],
+)
+def test_column_names_are_quoted_only_when_needed(name: str, identifier_case: int, expected: str) -> None:
+    assert r2rml.column_name(name, identifier_case) == expected
+
+
+@pytest.mark.parametrize(
+    ("qualified", "quote", "expected"),
+    [('"Demo"."demo"."Orders"', '"', "Demo.demo.Orders"), ('"stores":"informix"."customer"', '"', "stores:informix.customer"), ("`northwind`.`order details`", "`", "northwind.`order details`"), ("t", " ", "t")],
+)
+def test_table_names_keep_quotes_only_where_needed(qualified: str, quote: str, expected: str) -> None:
+    assert r2rml.table_name(qualified, quote, 4) == expected
+
+
+def test_awkward_column_names_survive_in_templates_and_turtle() -> None:
+    text = r2rml.turtle([r2rml.ClassMap("T", '"s"."t"', ["a{b}"], [("T_x", 'say "hi"', "xsd:string")])], "http://example.com/")
+    mapping = Graph().parse(data=text)
+    assert str(next(mapping.objects(None, RR.template))) == 'http://example.com/T/{"a\\{b\\}"}#this'
+    assert str(next(mapping.objects(None, RR.column))) == '"say ""hi"""'
