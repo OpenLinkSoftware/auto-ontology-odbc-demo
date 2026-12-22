@@ -1040,7 +1040,7 @@ def ossie_documents(db: Any, data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# --- OWL ontology: translated from the Ossie ontology -------------------------------------------------
+# --- RDF ontology: translated from the Ossie ontology -------------------------------------------------
 
 _XSD_OF_VALUE_CONCEPT = {
     "String": "xsd:string", "Integer": "xsd:integer", "Decimal": "xsd:decimal", "Float": "xsd:double",
@@ -1049,7 +1049,7 @@ _XSD_OF_VALUE_CONCEPT = {
 
 
 def ossie_to_owl(ontology_yaml: str, label: str) -> dict[str, Any]:
-    """Translate an Ossie ontology document into OWL (Turtle).
+    """Translate an Ossie ontology document into an RDF ontology, in OWL terms (Turtle).
 
     Concepts become classes; a relationship whose role is a value type (String, Integer, ...) becomes a
     datatype property, one whose role is another concept an object property. ManyToOne and OneToOne are
@@ -1060,7 +1060,7 @@ def ossie_to_owl(ontology_yaml: str, label: str) -> dict[str, Any]:
     out = [
         "@prefix : <#> .", "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .", "",
-        "<> a owl:Ontology ;", f"    rdfs:label {_lit('OWL view of ' + label)}@en ;",
+        "<> a owl:Ontology ;", f"    rdfs:label {_lit('RDF ontology for ' + label)}@en ;",
         f'    rdfs:comment {_lit("Generated from the Ossie ontology " + str(doc.get("name")) + " by a translation in this demo. Not stored in Auto-Ontology.")}@en .',
         "",
     ]

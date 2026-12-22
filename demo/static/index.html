@@ -266,7 +266,7 @@
         <h2>Draft ontology</h2>
         <div class="seg" role="tablist" aria-label="Ontology notation" id="ontoKinds">
           <button type="button" role="tab" id="k-ossie" aria-selected="true" data-kind="ossie">1 · Ossie Ontology</button>
-          <button type="button" role="tab" id="k-owl" aria-selected="false" data-kind="owl">2 · OWL Ontology</button>
+          <button type="button" role="tab" id="k-owl" aria-selected="false" data-kind="owl">2 · RDF Ontology</button>
         </div>
 
         <div id="ontoOssie">
@@ -295,7 +295,7 @@
         <div id="ontoOwl" hidden>
           <div class="note derived">
             <span class="badge warn">Not stored in Auto-Ontology's PostgreSQL database</span>
-            <p>Generated on demand, as an enhancement. Auto-Ontology's backend has no OWL or RDF export. <span id="owlSource"></span>
+            <p>Generated on demand, as an enhancement. Auto-Ontology's backend has no RDF export. <span id="owlSource"></span>
               It is produced by this demo's code, not by Auto-Ontology, and nothing is saved back.</p>
           </div>
           <div class="row">
@@ -310,7 +310,7 @@
             <h3>Generate RDF Views on a Linked Data server</h3>
             <div class="note derived">
               <p style="margin-top:0"><b>What this does.</b> It runs your RDF Views pipeline on the destination server: the server generates an ontology, an RDF View over the
-                chosen tables and Linked Data rewrite rules; this page reviews them, adds SKOS annotations, links the OWL concepts above to the generated terms, and deploys
+                chosen tables and Linked Data rewrite rules; this page reviews them, adds SKOS annotations, links the RDF concepts above to the generated terms, and deploys
                 the lot only after you approve it. Every thing gets an HTTP IRI on the destination's own host, and the rewrite rules make those IRIs dereferenceable
                 (a description page for browsers, RDF by content negotiation).</p>
               <p><b>Status.</b> <i>Prepare</i> was run against a local Virtuoso (it writes nothing). <i>Deploy</i> and <i>Roll back</i> have been tested only against a recording stand-in
@@ -622,7 +622,7 @@ async function loadOnto() {
     $("ontoStats").textContent = `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
     $("owlSource").textContent = r.owl.derivedFrom === "ossie"
       ? "It is a translation of the Ossie ontology in the other view: concepts become classes, value-typed relationships datatype properties, links object properties, identity owl:hasKey."
-      : "The Ossie conversion failed, so this OWL was generated directly from the catalog instead: tables become classes, columns datatype properties, foreign keys object properties.";
+      : "The Ossie conversion failed, so this RDF ontology was generated directly from the catalog instead: tables become classes, columns datatype properties, foreign keys object properties.";
   } catch (e) { $("ossieText").textContent = e.message; $("ttl").textContent = e.message; }
 }
 const ossieKind = () => document.querySelector("input[name=ossieDoc]:checked").value;
@@ -822,7 +822,7 @@ $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.
 $("run").addEventListener("click", runQuery);
 $("resetSql").addEventListener("click", () => { if (S.sampleSql) { $("sql").value = S.sampleSql; S.sqlDirty = false; } });
 copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
-$("downloadTtl").addEventListener("click", () => download("owl-ontology.ttl", S.ttl, "text/turtle"));
+$("downloadTtl").addEventListener("click", () => download("rdf-ontology.ttl", S.ttl, "text/turtle"));
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
 $("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
 document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); });

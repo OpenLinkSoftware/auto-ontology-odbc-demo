@@ -2,7 +2,7 @@
 
 A local web app that drives the `odbc://` connector for [Auto-Ontology](https://github.com/NVIDIA/auto-ontology)
 end to end: connect through any ODBC DSN or driver, browse the catalog, run read-only SQL, preview the ingest, draft an
-ontology (Ossie and OWL), and generate and deploy RDF Views to a Linked Data server.
+ontology (Ossie and RDF), and generate and deploy RDF Views to a Linked Data server.
 
 It is a stdlib HTTP server bound to `127.0.0.1:8765` with one static page. It needs Auto-Ontology's ODBC connector (in
 its `main` branch since [#1029](https://github.com/NVIDIA/auto-ontology/pull/1029), as the `odbc` extra), an ODBC driver manager (unixODBC or iODBC), and your DBMS's ODBC driver.
@@ -73,7 +73,7 @@ See Setup above for how to start it.
   until [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) is in the connector; the
   lookups and SQL do not depend on it.
 - **Draft ontology** has two views. *1 · Ossie Ontology* is what Auto-Ontology stores
-  (relational rows in its PostgreSQL database, exchanged as Ossie YAML). *2 · OWL
+  (relational rows in its PostgreSQL database, exchanged as Ossie YAML). *2 · RDF
   Ontology* is **not** stored by Auto-Ontology: the demo generates it on demand, as an
   enhancement, by translating the Ossie ontology. If that fails it falls back to a
   sketch derived from the ODBC catalog and says so.
@@ -90,7 +90,7 @@ against, so they are not in this repository; check a built page before sharing i
 
 ## Generate RDF Views (demo)
 
-On the OWL view, *Generate RDF Views* runs the Virtuoso RDF Views pipeline against a
+On the RDF view, *Generate RDF Views* runs the Virtuoso RDF Views pipeline against a
 destination server chosen in the page (demo.openlinksw.com, vec.demo.openlinksw.com or
 another host). The connection is SQL over ODBC with a user and password typed into the
 page and held in memory for the session. The optional stored local credential (see Setup) is only used for
@@ -103,7 +103,7 @@ sources that resolve to localhost, and is never sent to the page.
    IRIs use the server's own `URIQA DefaultHost`; the scheme stays as generated.
 2. **Deploy (gated).** Disabled until both approvals are ticked and the destination
    host is typed; the server re-checks the plan id, host and approvals. Order: ontology
-   graph, SKOS annotations, OWL concept ontology with alignment, view script, rewrite
+   graph, SKOS annotations, RDF concept ontology with alignment, view script, rewrite
    rules, audit, entity sample, dereference check. It stops at the first failure.
 3. **Roll back** runs the drop script, clears the graph and removes the two virtual
    directories. It leaves the rewrite-rule lists and the SQL views the view script
@@ -166,7 +166,7 @@ ODBC_DEMO_PYTHON=<python> PORT=8765 ./demo/run_iodbc.sh   # then open http://loc
 ```
 
 Choose a DSN (or a File DSN or a direct driver connection), load the catalogs, pick the
-qualifier (`Demo`) and connect. *Draft ontology* → *2 · OWL Ontology* shows the OWL
+qualifier (`Demo`) and connect. *Draft ontology* → *2 · RDF Ontology* shows the RDF ontology
 generated from the Ossie ontology; *Generate RDF Views* opens the deployment panel.
 
 **2. Prepare against the destination (writes nothing).** Reaching a server only through
