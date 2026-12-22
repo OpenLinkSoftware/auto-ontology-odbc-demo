@@ -60,18 +60,18 @@ See Setup above for how to start it.
 
 - **Connect** by User or System DSN, File DSN or a direct driver connection. A DSN whose driver holds the login on its server
   (OpenLink Multi-Tier) needs no user or password.
-- **Objects.** A tree of catalogs (qualifiers), then schemas, then tables, views and
-  procedures. Each level is read from the driver when it is opened, so a large database is
-  never listed whole. There is a filter for each part of the source's object names, and a
-  part the source does not have (catalogs on Oracle, schemas on SQLite) is left out. An
-  object shows its structure, keys, sample rows and, for a view, its text where the engine
-  offers it; a procedure shows its parameters.
-- **SQL, Ingest preview.** Tick schemas in the tree to choose what the ingest preview and
-  the draft ontology read. (On Oracle through OpenLink Multi-Tier, reading even one schema
-  times out until [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) is in the
-  connector; the tree and SQL do not depend on it.) SQL is read-only (checked with sqlglot and a
-  statement guard). The ingest preview runs `extract_tabular_db_data` through the
-  connector.
+- **Objects.** Choose a catalog (qualifier) and the schemas in it are looked up; choose a
+  schema and its tables, views and procedures are. `%`, ODBC's wildcard, means all at any
+  level, and the Object box takes part of a name or a pattern such as `Order%`. A part the
+  source does not have (catalogs on Oracle, schemas on SQLite) is left out. An object shows
+  its structure, keys, sample rows and, for a view, its text where the engine offers it; a
+  procedure shows its parameters. Choosing `%` for the schema on a large database such as
+  Oracle can time out.
+- **SQL, Ingest preview.** SQL is read-only (checked with sqlglot and a statement guard).
+  The ingest preview and the draft ontology read the catalog and schema chosen, through the
+  connector's `extract_tabular_db_data`. On Oracle through OpenLink Multi-Tier that times out
+  until [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) is in the connector; the
+  lookups and SQL do not depend on it.
 - **Draft ontology** has two views. *1 · Ossie Ontology* is what Auto-Ontology stores
   (relational rows in its PostgreSQL database, exchanged as Ossie YAML). *2 · OWL
   Ontology* is **not** stored by Auto-Ontology: the demo generates it on demand, as an

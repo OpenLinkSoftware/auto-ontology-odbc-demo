@@ -137,7 +137,7 @@ def test_named_schemas_spare_the_full_listing(monkeypatch: pytest.MonkeyPatch, n
 
 
 # ----------------------------------------------------------------------
-# The object tree: catalog, then schema, then tables, views and procedures
+# Lookups: catalog, then the schemas in it, then the objects in both; % is all
 # ----------------------------------------------------------------------
 
 
@@ -150,6 +150,9 @@ class Driver:
         self._catalog, self.rows, self.literal = catalog, rows, literal
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.closed = False
+
+    def _getinfo(self, _: int) -> str:
+        return "me"
 
     def _catalog_names(self) -> list[str]:
         return [r[0] for r in self.rows.get("catalogs", [])]
@@ -171,7 +174,7 @@ class Driver:
 
     def _catalog_rows(self, function: str, *, probe: bool = False, **names: str) -> list[tuple]:
         self.calls.append((function, names))
-        if names.get("schema") == "%":
+        if (names.get("catalog"), names.get("schema"), names.get("table")) == ("", "%", ""):
             return self.rows.get("schemas", [])
         found = self.rows.get(function, [])
         if isinstance(found, Exception):
@@ -183,13 +186,13 @@ class Driver:
 
 
 @pytest.fixture
-def tree(monkeypatch: pytest.MonkeyPatch):
-    """Opens the tree on a given driver; other catalogs get a driver of their own."""
+def lookups(monkeypatch: pytest.MonkeyPatch):
+    """Connects the lookups to a given driver; other catalogs get a driver of their own."""
     opened: list[Driver] = []
 
     def start(first: Driver) -> tuple[dict, list[Driver]]:
         def build(form: dict, *, catalog: str | None, schemas: object, label: str) -> tuple[Driver, str]:
-            driver = first if not opened else Driver(catalog or "", {"schemas": [(None, "own", None, None)]})
+            driver = first if not opened else Driver(catalog or "", {"tables": [(catalog, "own", "T", "TABLE")]})
             opened.append(driver)
             return driver, "odbc://"
 
@@ -201,55 +204,91 @@ def tree(monkeypatch: pytest.MonkeyPatch):
     return start
 
 
-def test_connecting_reads_catalogs_and_nothing_below_them(tree) -> None:
+def entry(catalog: str, schema: str, name: str) -> dict[str, str]:
+    return {"catalog": catalog, "schema": schema, "name": name}
+
+
+MIXED = [("Shop", "app", "Orders", "TABLE"), ("Shop", "hr", "Staff", "TABLE"), ("Zoo", "app", "Lions", "TABLE"), ("Zoo", None, "Loose", "TABLE")]
+
+
+def test_schemas_are_those_of_the_chosen_catalog(lookups) -> None:
+    driver = Driver("Shop", {"catalogs": [("Shop",), ("Zoo",)], "tables": MIXED})
+    lookups(driver)
+    assert server.api_schemas({"catalog": "Shop"}) == {"schemas": ["app", "hr"], "none": False}
+    assert driver.calls == [("tables", {"catalog": "Shop", "schema": "%", "table": "%"})]
+    assert server.api_schemas({"catalog": "%"}) == {"schemas": ["app", "hr"], "none": True}
+
+
+def test_percent_means_all_at_each_level_and_reaches_the_driver(lookups) -> None:
+    driver = Driver("Shop", {"catalogs": [("Shop",), ("Zoo",)], "tables": MIXED})
+    lookups(driver)
+
+    def names(catalog: str, schema: str) -> list[str]:
+        return [t["name"] for t in server.api_objects({"catalog": catalog, "schema": schema})["tables"]]
+
+    assert names("Shop", "%") == ["Orders", "Staff"]
+    assert names("%", "app") == ["Lions", "Orders"]
+    assert names("%", "%") == ["Lions", "Loose", "Orders", "Staff"]
+    assert driver.calls[-1] == ("tables", {"catalog": "%", "schema": "%", "table": "%"})
+
+
+def test_without_catalogs_schema_names_are_asked_for_alone(lookups) -> None:
+    driver = Driver("", {"schemas": [(None, "HR", None, None), (None, "SYS", None, None)]})
+    lookups(driver)
+    assert server.api_schemas({"catalog": ""})["schemas"] == ["HR", "SYS"]
+    assert driver.calls == [("tables", {"catalog": "", "schema": "%", "table": ""})]
+
+
+def test_connecting_reads_catalogs_and_nothing_below_them(lookups) -> None:
     driver = Driver("Shop", {"catalogs": [("Zoo",), ("Shop",)]})
-    info, _ = tree(driver)
+    info, _ = lookups(driver)
     assert (info["catalogs"], info["home"]) == (["Shop", "Zoo"], "Shop")
     assert driver.calls == []
 
 
-def test_objects_are_read_for_one_schema_and_split_by_kind(tree) -> None:
+def test_objects_are_read_for_one_schema_and_split_by_kind(lookups) -> None:
     rows = [("Shop", "app  ", "Orders", "TABLE"), ("Shop", "app", "Recent", "VIEW"), ("Shop", "app", "Internal", "SYSTEM TABLE"),
             ("Shop", "other", "Elsewhere", "TABLE"), ("Zoo", "app", "Lions", "TABLE")]
     driver = Driver("Shop", {"tables": rows})
-    tree(driver)
-    assert server.api_objects({"catalog": "Shop", "schema": "app"}) == {"tables": ["Orders"], "views": ["Recent"], "hidden": 1}
+    lookups(driver)
+    found = server.api_objects({"catalog": "Shop", "schema": "app"})
+    assert found == {"tables": [entry("Shop", "app", "Orders")], "views": [entry("Shop", "app", "Recent")], "hidden": 1}
     assert driver.calls == [("tables", {"catalog": "Shop", "schema": "app"})]
 
 
-def test_names_are_escaped_as_patterns_and_retried_for_a_literal_driver(tree) -> None:
+def test_names_are_escaped_as_patterns_and_retried_for_a_literal_driver(lookups) -> None:
     driver = Driver("", {"tables": [(None, "my_app", "T", "TABLE")]}, literal=True)
-    tree(driver)
-    assert server.api_objects({"catalog": "", "schema": "my_app"})["tables"] == ["T"]
+    lookups(driver)
+    assert server.api_objects({"catalog": "", "schema": "my_app"})["tables"] == [entry("", "my_app", "T")]
     assert [names["schema"] for _, names in driver.calls] == ["my\\_app", "my_app"]
 
 
-def test_an_engine_without_schemas_lists_its_tables_under_none(tree) -> None:
+def test_an_engine_without_schemas_lists_its_tables_under_none(lookups) -> None:
     driver = Driver("main", {"tables": [("main", None, "Track", "TABLE")]})
-    tree(driver)
-    assert server.api_schemas({"catalog": "main"}) == {"schemas": []}
-    assert server.api_objects({"catalog": "main", "schema": ""})["tables"] == ["Track"]
+    lookups(driver)
+    assert server.api_schemas({"catalog": "main"}) == {"schemas": [], "none": True}
+    assert server.api_objects({"catalog": "main", "schema": ""})["tables"] == [entry("main", "", "Track")]
 
 
-def test_procedures_are_listed_once_per_name(tree) -> None:
+def test_procedures_are_listed_once_per_name(lookups) -> None:
     rows = [("Shop", "app", "f", 1, -1, -1, None, 2), ("Shop", "app", "f", 2, -1, -1, None, 2), ("Shop", "app", "p", 0, -1, -1, None, 1)]
-    tree(Driver("Shop", {"procedures": rows}))
+    lookups(Driver("Shop", {"procedures": rows}))
     listed = server.api_objects({"catalog": "Shop", "schema": "app", "procedures": True})["procedures"]
-    assert listed == [{"name": "f", "kind": "function"}, {"name": "p", "kind": "procedure"}]
+    assert listed == [entry("Shop", "app", "f"), entry("Shop", "app", "p")]
 
 
-def test_one_failed_catalog_call_does_not_hide_the_others(tree) -> None:
+def test_one_failed_catalog_call_does_not_hide_the_others(lookups) -> None:
     column = ("Shop", "app", "a b", "Id", 4, "INT", 10, 4, 0, 10, 0, None, None, 4, None, None, 1)
-    tree(Driver("Shop", {"columns": [column], "primaryKeys": server.pyodbc.ProgrammingError("42000", "syntax")}))
+    lookups(Driver("Shop", {"columns": [column], "primaryKeys": server.pyodbc.ProgrammingError("42000", "syntax")}))
     result = server.api_object({"catalog": "Shop", "schema": "app", "name": "a b"})
     assert [r["Column"] for r in result["structure"]["rows"]] == ["Id"]
     assert "42000" in result["primaryKeys"]["error"]
 
 
-def test_each_catalog_has_its_own_connection_and_only_a_few_stay_open(tree) -> None:
-    _, opened = tree(Driver("Shop", {"catalogs": [("Shop",)]}))
+def test_each_catalog_has_its_own_connection_and_only_a_few_stay_open(lookups) -> None:
+    _, opened = lookups(Driver("Shop", {"catalogs": [("Shop",)]}))
     for n in range(7):
-        assert server.api_schemas({"catalog": f"c{n}"}) == {"schemas": ["own"]}
+        assert server.api_schemas({"catalog": f"c{n}"}) == {"schemas": ["own"], "none": False}
     assert len(opened) == 8
     assert [d._catalog for d in opened if d.closed] == ["c0", "c1"]
     server.NAV.close()
@@ -261,7 +300,7 @@ def test_browsing_before_connecting_says_so(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(server.ApiError, match="Connect first"):
         server.api_schemas({"catalog": ""})
     with pytest.raises(server.ApiError, match="Connect first"):
-        server.api_connect({"fromTree": True})
+        server.api_connect({"fromLookup": True})
 
 
 def test_every_dialect_offered_is_one_the_connector_and_sqlglot_know() -> None:

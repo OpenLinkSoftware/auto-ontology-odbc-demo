@@ -72,12 +72,13 @@ SHIM = r"""<script>
       case "/api/env": return reply(REC.env);
       case "/api/catalogs": return reply(REC.catalogs);
       case "/api/connect": return reply(REC.connect);
-      // The object tree, answered from the recorded catalog: its schemas and tables, with no other catalog behind it.
-      case "/api/open": return reply({ url: REC.connect.url, dbms: REC.connect.dbms, dialect: REC.connect.dialect, catalogs: REC.catalogs.catalogs, home: REC.connect.catalog });
-      case "/api/schemas": return body.catalog === REC.connect.catalog ? reply({ schemas: REC.connect.schemasAvailable }) : fail(NOT_RECORDED);
+      // The object lookups, answered from the one catalog recorded.
+      case "/api/open": return reply({ url: REC.connect.url, dbms: REC.connect.dbms, dialect: REC.connect.dialect, catalogs: REC.catalogs.catalogs, home: REC.connect.catalog, user: "" });
+      case "/api/schemas": return body.catalog === REC.connect.catalog ? reply({ schemas: REC.connect.schemasAvailable, none: false }) : fail(NOT_RECORDED);
       case "/api/objects": {
         if (body.procedures) return fail("Procedures were not recorded.");
-        const of = (table) => REC.tables.tables.filter((t) => t.schema === body.schema && (t.type === "base table") === table).map((t) => t.name);
+        const of = (table) => REC.tables.tables.filter((t) => (body.schema === "%" || t.schema === body.schema) && (t.type === "base table") === table)
+          .map((t) => ({ catalog: REC.connect.catalog, schema: t.schema, name: t.name }));
         return reply({ tables: of(true), views: of(false), hidden: 0 });
       }
       case "/api/object": {

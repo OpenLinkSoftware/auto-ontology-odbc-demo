@@ -117,19 +117,12 @@
   .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .step:last-child { border-bottom: 0; }
   .bad-text { color: var(--bad); } .warn-text { color: var(--warn); }
-  .tree { max-height: 62vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
-  .node { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; padding: 4px 6px; border-radius: 6px;
-          text-align: left; font-weight: 400; }
-  .node:hover { background: var(--chip); }
-  .node[aria-selected=true] { background: var(--chip); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
-  .node .twist { flex: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1; }
-  .node .name { overflow-wrap: anywhere; } .node .n { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
-  .node.lvl { font-weight: 600; } .node.group { color: var(--muted); }
-  .kids { margin-left: 15px; border-left: 1px solid var(--line); padding-left: 4px; }
-  .treeRow { display: flex; align-items: center; } .treeRow input { flex: 0 0 auto; margin: 0 4px 0 2px; }
-  .treeNote { color: var(--muted); font-size: 12px; padding: 3px 8px; } .treeNote.err { color: var(--bad); }
-  .filters { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 8px; }
-  .filters label { margin: 0 0 3px; }
+  .objects { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+  .obj { display: block; width: 100%; border: 0; background: none; padding: 5px 8px; border-radius: 6px; text-align: left; overflow-wrap: anywhere; }
+  .obj:hover { background: var(--chip); }
+  .obj[aria-pressed=true] { background: var(--chip); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
+  .objNote { color: var(--muted); font-size: 12px; padding: 6px 8px; } .objNote.err { color: var(--bad); }
+  #kinds { display: flex; margin: 10px 0 8px; } #kinds button { flex: 1; padding: 7px 6px; font-size: 13px; }
   #connBox > summary { font-size: 13px; }
   [hidden] { display: none !important; }
 </style>
@@ -189,9 +182,11 @@
       <div class="hint" id="credInfo"></div>
       <input type="password" id="password" placeholder="Password (kept in memory only)" autocomplete="off" hidden>
 
-      <label for="catalog">Opening catalog <span class="sub">(optional)</span></label>
-      <input type="text" id="catalog" autocomplete="off" placeholder="driver default">
-      <div class="hint">The catalog (qualifier) the tree opens first; the others are listed beside it. Needed only when the DSN has no default.</div>
+      <div id="catalogRow" hidden>
+        <label for="catalog">Catalog (qualifier) to connect to</label>
+        <input type="text" id="catalog" autocomplete="off">
+        <div class="hint">This DSN has no default catalog, so name one from the message below. You can change to another once connected.</div>
+      </div>
 
       <label for="dialect">SQL dialect override <span class="sub">(optional)</span></label>
       <select id="dialect"></select>
@@ -208,15 +203,19 @@
       <div class="status" id="connStatus" role="status" aria-live="polite"></div>
     </div>
 
-    <div class="card" id="treeCard" hidden>
+    <div class="card" id="lookupCard" hidden>
       <h2>Objects</h2>
-      <div class="filters" id="treeFilters">
-        <div data-part="catalog"><label for="fCatalog">Catalog</label><input type="text" id="fCatalog" placeholder="filter" autocomplete="off"></div>
-        <div data-part="schema"><label for="fSchema">Schema</label><input type="text" id="fSchema" placeholder="filter" autocomplete="off"></div>
-        <div data-part="object"><label for="fObject">Object</label><input type="text" id="fObject" placeholder="filter" autocomplete="off"></div>
+      <div id="qualifierRow"><label for="qCatalog">Catalog (qualifier)</label><select id="qCatalog"></select></div>
+      <div id="schemaRow"><label for="qSchema">Schema</label><select id="qSchema"></select></div>
+      <label for="qObject">Object</label>
+      <input type="text" id="qObject" autocomplete="off" spellcheck="false">
+      <div class="hint">Part of a name, or a pattern with <code>%</code>, such as <code>Order%</code>. <code>%</code> is all.</div>
+      <div class="seg" id="kinds" role="group" aria-label="Kind of object">
+        <button type="button" data-kind="tables" aria-selected="true">Tables</button>
+        <button type="button" data-kind="views" aria-selected="false">Views</button>
+        <button type="button" data-kind="procedures" aria-selected="false">Procedures</button>
       </div>
-      <div class="tree" id="tree" role="tree" aria-label="Catalogs, schemas and objects"></div>
-      <div class="hint">Each level is read when you open it; the filters search what has been read. Tick the schemas to use for the ingest preview and the draft ontology: <b id="scopeText"></b></div>
+      <div class="objects" id="objects" aria-live="polite"></div>
     </div>
   </section>
 
@@ -344,7 +343,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const S = { env: null, defaults: null, connected: null, tables: [], selected: null, tab: "browse",
-            nav: null, tree: [], scope: { catalog: "", schemas: new Set() }, extracted: "", sampleSql: "",
+            nav: null, schemas: null, lists: {}, kind: "tables", extracted: "", sampleSql: "",
             sqlDirty: false, history: [], ttl: "", extractLoaded: false, ontoLoaded: false, busy: false };
 
 function el(tag, props = {}, ...kids) {
@@ -405,7 +404,7 @@ function updateForm() {
   q.push("metadata_database=<name>");
   const userinfo = f.user ? encodeURIComponent(f.user) + ":***@" : "";
   $("urlPreview").textContent = `odbc://${userinfo}/?${q.join("&")}`;
-  try { localStorage.setItem("odbcdemo.form", JSON.stringify({ ...f, password: "", useStored: f.useStored, catalog: cat })); } catch (_) {}
+  try { localStorage.setItem("odbcdemo.form", JSON.stringify({ ...f, password: "", useStored: f.useStored })); } catch (_) {}
 }
 
 function applyForm(v) {
@@ -413,7 +412,7 @@ function applyForm(v) {
   if (v.dsn) $("dsn").value = v.dsn;
   $("filedsn").value = v.filedsn || ""; if (v.driver) $("driver").value = v.driver;
   $("attributes").value = v.attributes || ""; $("user").value = v.user || "";
-  $("catalog").value = v.catalog || ""; $("dialect").value = v.dialect || ""; if ($("dialect").selectedIndex < 0) $("dialect").value = "";
+  $("catalog").value = ""; $("dialect").value = v.dialect || ""; if ($("dialect").selectedIndex < 0) $("dialect").value = "";
   updateForm();   // re-evaluate whether the stored credential is allowed for the restored source, before choosing
   ($("credStored").disabled ? $("credTyped") : (v.useStored ? $("credStored") : $("credTyped"))).checked = true;
   $("password").value = "";
@@ -428,154 +427,92 @@ async function connect() {
   busy($("connStatus"), "Connecting…");
   try {
     const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
-    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, sampleSql: "",
-      scope: { catalog: "", schemas: new Set() } });
-    // An engine that lists no catalogs (Oracle) has one unnamed one, whose level is not shown.
-    S.tree = (info.catalogs.length ? info.catalogs : [""]).map((name) => ({ name, open: false, schemas: null, loading: false, error: "" }));
+    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, sampleSql: "", lists: {}, kind: "tables" });
     $("connBox").open = false; $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
     if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
-    $("emptyState").hidden = true; $("treeCard").hidden = false; for (const id of ["fCatalog", "fSchema", "fObject"]) $(id).value = "";
-    fill($("tableDetail"), el("div", { class: "empty" }, "Open a schema in the tree and pick a table, view or procedure."));
+    $("emptyState").hidden = true; $("lookupCard").hidden = false; $("qObject").value = "%";
+    fill($("tableDetail"), el("div", { class: "empty" }, "Pick a table, view or procedure."));
     $("sqlDialectNote").textContent = `(dialect ${info.dialect}${info.dialect === "tsql" ? ": TOP n, not LIMIT" : ""})`;
     if (!S.sqlDirty) $("sql").value = ""; $("results").replaceChildren(); setStatus($("queryStatus"), "");
-    showTab("browse"); renderTree();
-    const home = S.tree.find((c) => c.name === info.home) || S.tree[0];
-    await openCatalog(home);
-    // Start where there is only one place to start: the sole schema, or the one named like its catalog (Demo.demo).
-    const first = home.schemas && (home.schemas.length === 1 ? home.schemas[0] : home.schemas.find((s) => home.name && s.name.toLowerCase() === home.name.toLowerCase()));
-    if (first) { setScope(home, first, true); await openSchema(first); }
+    // Only the parts this source's names have: Oracle lists no catalogs.
+    $("qualifierRow").hidden = !info.catalogs.length;
+    fill($("qCatalog"), info.catalogs.length ? option(ANY, "% (all)") : null, info.catalogs.map((c) => option(c, c))); $("qCatalog").value = info.home;
+    showTab("browse"); await loadSchemas();
   } catch (e) {
+    if (/Name the catalog this connection covers/.test(e.message)) $("catalogRow").hidden = false;
     setStatus($("connStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err");
   } finally { S.busy = false; $("connect").disabled = false; }
 }
 
-// ---- object tree: catalog, then schema, then tables, views and procedures ---------
-const TREE_CAP = 300;   // rows drawn per group; the filters reach the rest
-async function load(node, path, body, take) {
-  if (node.loading) return; node.loading = true; node.error = ""; renderTree();
-  const nav = S.nav;
-  try { const r = await api(path, body); if (nav === S.nav) take(r); }
-  catch (e) { node.error = e.message; }
-  finally { node.loading = false; if (nav === S.nav) renderTree(); }
-}
-async function openCatalog(c) {
-  c.open = true;
-  if (c.schemas) return renderTree();
-  await load(c, "/api/schemas", { catalog: c.name }, (r) => {
-    // No schema level (MySQL, SQLite): one unnamed schema, whose level is not shown.
-    c.schemas = (r.schemas.length ? r.schemas : [""]).map((name) => ({ name, catalog: c.name, open: false, objects: null, loading: false, error: "", groups: { tables: true, views: true },
-      procedures: { items: null, open: false, loading: false, error: "" } }));
-  });
-  if (c.schemas && c.schemas.length === 1 && !c.schemas[0].name) await openSchema(c.schemas[0]);
-}
-async function openSchema(s) {
-  s.open = true;
-  if (s.objects) return renderTree();
-  await load(s, "/api/objects", { catalog: s.catalog, schema: s.name }, (r) => { s.objects = r; });
-}
-async function openProcedures(s) {
-  const p = s.procedures; p.open = true;
-  if (p.items) return renderTree();
-  await load(p, "/api/objects", { catalog: s.catalog, schema: s.name, procedures: true }, (r) => { p.items = r.procedures; });
-}
-const filterText = (id) => $(id).value.trim().toLowerCase();
-const matches = (name, q) => !q || name.toLowerCase().includes(q);
+// ---- lookups: catalog, then the schemas in it, then the objects in both -------------
+const ANY = "%", OBJECT_CAP = 500;   // names drawn at once; the Object box narrows the rest
+const option = (value, label) => el("option", { value }, label);
+const catalogNow = () => S.nav && S.nav.catalogs.length ? $("qCatalog").value : "";
+const schemaNow = () => $("qSchema").value;
+const scopeNow = () => JSON.stringify([catalogNow(), schemaNow()]);
+const objectNote = (text, bad) => fill($("objects"), el("div", { class: "objNote" + (bad ? " err" : "") }, text));
+const waiting = (text) => fill($("objects"), el("div", { class: "objNote" }, el("span", { class: "spin" }), text));
 
-function treeNode(key, label, { open, onclick, extra = "", cls = "", selected = null, title = "" }) {
-  return el("button", { type: "button", class: "node " + cls, role: "treeitem", "data-key": key, title, onclick,
-    ...(open === undefined ? {} : { "aria-expanded": open ? "true" : "false" }), ...(selected === null ? {} : { "aria-selected": selected ? "true" : "false" }) },
-    el("span", { class: "twist", "aria-hidden": "true" }, open === undefined ? "" : open ? "▾" : "▸"), el("span", { class: "name" }, label), el("span", { class: "n" }, extra));
+async function loadSchemas() {
+  const nav = S.nav, catalog = catalogNow(), before = schemaNow(), current = () => nav === S.nav && catalog === catalogNow();
+  fill($("qSchema"), option("", "Loading…")); $("qSchema").disabled = true; waiting("Looking up schemas…"); S.lists = {}; drawKinds();
+  try {
+    const r = await api("/api/schemas", { catalog }); if (!current()) return;
+    // MySQL and SQLite have no schemas, so there is nothing to choose.
+    $("schemaRow").hidden = !r.schemas.length;
+    fill($("qSchema"), r.schemas.length ? [option(ANY, "% (all)"), ...r.schemas.map((s) => option(s, s)), r.none ? option("", "(no schema)") : null] : option("", ""));
+    const like = (name) => name && r.schemas.find((s) => s.toLowerCase() === name.toLowerCase());
+    // Keep the choice if this catalog has it; otherwise start with the likeliest one.
+    $("qSchema").value = r.schemas.length ? like(before) || (r.schemas.length === 1 && r.schemas[0]) || like(catalog) || like(nav.user) || like("dbo") || like("public") || ANY : "";
+    $("qSchema").disabled = false; await loadObjects();
+  } catch (e) { if (current()) { fill($("qSchema"), option("", "")); $("qSchema").disabled = false; objectNote(e.message, true); } }
 }
-const treeNote = (text, bad) => el("div", { class: "treeNote" + (bad ? " err" : "") }, text);
-const waiting = () => el("div", { class: "treeNote" }, el("span", { class: "spin" }), "Loading…");
-
-function groupNodes(s, label, kind, items, open, toggle) {
-  const q = filterText("fObject"), key = [s.catalog, s.name, kind].join("\u0001"), hits = items.filter((o) => matches(o.name, q));
-  if (q && !hits.length) return [];
-  const isOpen = open || !!q;
-  return [treeNode(key, label, { open: isOpen, onclick: toggle, cls: "group", extra: q ? `${hits.length} of ${items.length}` : String(items.length) }),
-    isOpen ? el("div", { class: "kids", role: "group" }, ...hits.slice(0, TREE_CAP).map((o) => {
-      const sel = S.selected && S.selected.catalog === s.catalog && S.selected.schema === s.name && S.selected.name === o.name && S.selected.kind === kind;
-      return treeNode(key + "\u0001" + o.name, o.name, { selected: !!sel, extra: o.kind === "function" ? "function" : "", onclick: () => selectObject({ catalog: s.catalog, schema: s.name, name: o.name, kind }) });
-    }), hits.length > TREE_CAP ? treeNote(`${(hits.length - TREE_CAP).toLocaleString()} more: narrow the Object filter.`) : null) : null];
+async function loadObjects() {
+  const nav = S.nav, scope = scopeNow(), part = S.kind === "procedures" ? "procedures" : "tables", key = scope + part, current = () => nav === S.nav && key === scopeNow() + (S.kind === "procedures" ? "procedures" : "tables");
+  drawKinds();
+  if (!S.lists[key]) {
+    waiting(part === "procedures" ? "Looking up procedures…" : "Looking up tables and views…");
+    try { const r = await api("/api/objects", { catalog: catalogNow(), schema: schemaNow(), procedures: part === "procedures" }); if (nav === S.nav) S.lists[key] = r; }
+    catch (e) { if (current()) objectNote(e.message, true); return; }
+  }
+  if (!current()) return;
+  drawKinds(); renderObjects(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
 }
-function schemaBody(s) {
-  if (s.error) return [treeNote(s.error, true)];
-  if (!s.objects) return s.loading ? [waiting()] : [];
-  const named = (list) => list.map((name) => ({ name })), p = s.procedures;
-  const flip = (g) => () => { s.groups[g] = !s.groups[g]; renderTree(); };
-  const q = filterText("fObject"), key = [s.catalog, s.name, "procedures"].join("\u0001");
-  const toggleP = () => { if (p.open) { p.open = false; renderTree(); } else openProcedures(s); };
-  const procs = p.items ? groupNodes(s, "Procedures", "procedures", p.items, p.open, toggleP)
-    : [treeNode(key, "Procedures", { open: p.open, onclick: toggleP, cls: "group", extra: q ? "open to search" : "" }), p.loading ? waiting() : p.error ? treeNote(p.error, true) : null];
-  const out = [...groupNodes(s, "Tables", "tables", named(s.objects.tables), s.groups.tables, flip("tables")), ...groupNodes(s, "Views", "views", named(s.objects.views), s.groups.views, flip("views")), ...procs];
-  if (s.objects.hidden && !q) out.push(treeNote(`${s.objects.hidden} system objects and synonyms not shown.`));
-  return out;
-}
-function scopeBox(c, s) {
-  const label = [c.name, s.name].filter(Boolean).join(".") || "everything";
-  return el("input", { type: "checkbox", "aria-label": `Use ${label} for ingest and ontology`, title: "Use for the ingest preview and draft ontology",
-    ...(S.scope.catalog === c.name && S.scope.schemas.has(s.name) ? { checked: true } : {}), onchange: (e) => setScope(c, s, e.target.checked) });
-}
-function catalogBody(c) {
-  if (c.error) return [treeNote(c.error, true)];
-  if (!c.schemas) return c.loading ? [waiting()] : [];
-  const q = filterText("fSchema"), flat = c.schemas.length === 1 && !c.schemas[0].name;
-  if (flat) return schemaBody(c.schemas[0]);
-  const hits = c.schemas.filter((s) => matches(s.name, q));
-  if (!hits.length) return [treeNote("No schema matches.")];
-  return hits.flatMap((s) => [el("div", { class: "treeRow" }, scopeBox(c, s), treeNode([c.name, s.name].join("\u0001"), s.name, { open: s.open, cls: "lvl",
-    extra: s.objects ? String(s.objects.tables.length + s.objects.views.length) : "", onclick: () => { if (s.open) { s.open = false; renderTree(); } else openSchema(s); } })),
-    s.open ? el("div", { class: "kids", role: "group" }, ...schemaBody(s)) : null]);
-}
-function renderTree() {
-  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null, top = $("tree").scrollTop;
-  const hasCatalogs = S.tree.some((c) => c.name), hasSchemas = S.tree.some((c) => c.schemas && c.schemas.some((s) => s.name)) || !S.tree.some((c) => c.schemas);
-  // Only the parts this source's names have.
-  document.querySelector("[data-part=catalog]").hidden = !hasCatalogs; document.querySelector("[data-part=schema]").hidden = !hasSchemas;
-  const hits = S.tree.filter((c) => matches(c.name, hasCatalogs ? filterText("fCatalog") : ""));
-  fill($("tree"), ...(hits.length ? hits.flatMap((c) => {
-    if (!c.name) return catalogBody(c);
-    const flat = c.schemas && c.schemas.length === 1 && !c.schemas[0].name;
-    return [el("div", { class: "treeRow" }, flat ? scopeBox(c, c.schemas[0]) : null, treeNode(c.name, c.name, { open: c.open, cls: "lvl",
-      extra: c.schemas && !flat ? `${c.schemas.length} schema${c.schemas.length === 1 ? "" : "s"}` : "", onclick: () => { if (c.open) { c.open = false; renderTree(); } else openCatalog(c); } })),
-      c.open ? el("div", { class: "kids", role: "group" }, ...catalogBody(c)) : null];
-  }) : [treeNote("No catalog matches.")]));
-  $("tree").scrollTop = top;
-  if (focused) { const again = [...$("tree").querySelectorAll(".node")].find((n) => n.dataset.key === focused); if (again) again.focus({ preventScroll: true }); }
-  $("scopeText").textContent = scopeLabel();
-}
-function treeKeys(e) {
-  if (!e.target.classList.contains("node")) return;
-  const nodes = [...$("tree").querySelectorAll(".node")], i = nodes.indexOf(e.target), open = e.target.getAttribute("aria-expanded");
-  const go = (n) => { if (n) { e.preventDefault(); n.focus(); } };
-  if (e.key === "ArrowDown") go(nodes[i + 1]); else if (e.key === "ArrowUp") go(nodes[i - 1]);
-  else if (e.key === "ArrowRight") { if (open === "false") { e.preventDefault(); e.target.click(); } else go(nodes[i + 1]); }
-  else if (e.key === "ArrowLeft") {
-    if (open === "true") { e.preventDefault(); e.target.click(); }
-    else { const kids = e.target.closest(".kids"); if (kids) go(kids.previousElementSibling.matches(".node") ? kids.previousElementSibling : kids.previousElementSibling.querySelector(".node")); }
+function drawKinds() {
+  for (const b of $("kinds").children) {
+    const kind = b.dataset.kind, list = (S.lists[scopeNow() + (kind === "procedures" ? "procedures" : "tables")] || {})[kind];
+    b.setAttribute("aria-selected", kind === S.kind ? "true" : "false"); b.textContent = kind[0].toUpperCase() + kind.slice(1) + (list ? ` ${list.length.toLocaleString()}` : "");
   }
 }
-
-// ---- which schemas the ingest preview and ontology read ----------------------------
-const scopeKey = () => S.scope.schemas.size ? JSON.stringify([S.scope.catalog, [...S.scope.schemas].sort()]) : "";
-const scopeLabel = () => S.scope.schemas.size ? [...S.scope.schemas].sort().map((s) => [S.scope.catalog, s].filter(Boolean).join(".") || "everything").join(", ") : "none ticked";
-function setScope(c, s, on) {
-  if (S.scope.catalog !== c.name) S.scope = { catalog: c.name, schemas: new Set() };   // a connection covers one catalog
-  if (on) S.scope.schemas.add(s.name); else S.scope.schemas.delete(s.name);
-  renderTree(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
+// ODBC's pattern: % is any run of characters. Text without one is looked for anywhere in the name. Case is ignored.
+function namePattern(text) {
+  const t = text.trim() || ANY, escaped = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(t.includes("%") ? `^${escaped.replace(/%+/g, ".*")}$` : escaped, "is");
 }
+function renderObjects() {
+  const loaded = S.lists[scopeNow() + (S.kind === "procedures" ? "procedures" : "tables")]; if (!loaded) return;
+  const all = loaded[S.kind], pattern = namePattern($("qObject").value), hits = all.filter((o) => pattern.test(o.name));
+  // With % chosen above, the name alone does not say which one it is.
+  const label = (o) => [catalogNow() === ANY ? o.catalog : "", schemaNow() === ANY ? o.schema : "", o.name].filter(Boolean).join(".");
+  const same = (o) => S.selected && S.selected.kind === S.kind && ["catalog", "schema", "name"].every((k) => S.selected[k] === o[k]);
+  fill($("objects"), hits.slice(0, OBJECT_CAP).map((o) => el("button", { type: "button", class: "obj", "aria-pressed": same(o) ? "true" : "false", onclick: () => selectObject({ ...o, kind: S.kind }) }, label(o))),
+    hits.length > OBJECT_CAP ? el("div", { class: "objNote" }, `${(hits.length - OBJECT_CAP).toLocaleString()} more. Narrow the Object box.`) : null,
+    hits.length ? null : el("div", { class: "objNote" }, all.length ? `None of the ${all.length.toLocaleString()} ${S.kind} match.` : `No ${S.kind} here.`),
+    S.kind !== "procedures" && loaded.hidden ? el("div", { class: "objNote" }, `${loaded.hidden.toLocaleString()} system objects and synonyms not shown.`) : null);
+}
+
+// ---- the ingest preview and ontology read the catalog and schema chosen --------------
+const scopeKey = () => !S.nav || catalogNow() === ANY || $("qSchema").disabled ? "" : scopeNow();
 async function readScope() {
   const key = scopeKey(), box = $("p-scope");
-  if (!key) return fill(box, el("div", { class: "empty" }, "Tick one or more schemas in the tree. They are what the ingest preview and the draft ontology read."));
-  if (S.reading) return;   // showTab runs again when it finishes, for whatever is ticked by then
-  S.reading = true; const nav = S.nav;
-  fill(box, el("div", { class: "hint" }, el("span", { class: "spin" }), `Reading tables, columns, views and keys of ${scopeLabel()}…`));
+  if (!key) return fill(box, el("div", { class: "empty" }, catalogNow() === ANY ? "Choose one catalog: ingestion reads one catalog at a time. The schema can be one or % (all)." : "Looking up schemas…"));
+  if (S.reading) return;   // showTab runs again when it finishes, for whatever is chosen by then
+  S.reading = true; const nav = S.nav, schema = schemaNow(), schemas = schema && schema !== ANY ? [schema] : [];
+  fill(box, el("div", { class: "hint" }, el("span", { class: "spin" }), `Reading tables, columns, views and keys of ${[catalogNow(), schema].filter(Boolean).join(".") || "this source"}…`));
   let failed = "";
   try {
-    const schemas = [...S.scope.schemas].filter(Boolean);
-    const info = await api("/api/connect", { fromTree: true, catalog: S.scope.catalog, schemas, schemasNamed: schemas.length > 0 });
+    const info = await api("/api/connect", { fromLookup: true, catalog: catalogNow(), schemas, schemasNamed: schemas.length > 0 });
     const t = await api("/api/tables", {});
     if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false }); renderTiles(); }
   } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
@@ -598,7 +535,7 @@ function partTable(part, none) {
     el("tbody", {}, ...part.rows.map((r) => el("tr", {}, ...heads.map((h) => el("td", { class: h === "Column" || h === "Parameter" ? "mono" : "" }, r[h] === null ? "" : String(r[h]))))))));
 }
 async function selectObject(o) {
-  S.selected = o; showTab("browse"); renderTree();
+  S.selected = o; showTab("browse"); renderObjects();
   const box = $("tableDetail"), body = { catalog: o.catalog, schema: o.schema, name: o.name }, current = () => S.selected === o;
   fill(box, el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
   const kind = { tables: "table", views: "view", procedures: "procedure" }[o.kind];
@@ -858,14 +795,14 @@ async function boot() {
   updateForm();
 }
 
-document.addEventListener("input", (e) => { if (e.target.closest("#connect, main") && e.target.id !== "sql" && !e.target.closest("#treeCard") && e.target.id !== "timeout" && e.target.id !== "limit") updateForm(); });
+document.addEventListener("input", (e) => { if (e.target.closest("#connect, main") && e.target.id !== "sql" && !e.target.closest("#lookupCard") && e.target.id !== "timeout" && e.target.id !== "limit") updateForm(); });
 document.addEventListener("change", (e) => {
   if (e.target.name === "kind" && e.target.value === "driver" && !$("attributes").value.trim() && /virtuoso/i.test($("driver").value))
     $("attributes").value = "HOST=localhost:1111\nWideAsUTF16=Yes";   // a working direct-connection default for the local Virtuoso
   if (e.target.id === "dsn") {
     // Catalog, schemas, user and password belong to the previous source: never carry them to another server.
     const d = dsnEntry(), localVirtuoso = !!(d && d.local && d.virtuoso);
-    $("catalog").value = localVirtuoso ? S.defaults.catalog : ""; $("user").value = localVirtuoso ? S.defaults.user : "";
+    $("catalog").value = ""; $("catalogRow").hidden = true; $("user").value = localVirtuoso ? S.defaults.user : "";
     $("password").value = ""; $("dialect").value = ""; $("dialect").options[0].textContent = AUTO_DIALECT;
     updateForm();
     if (localVirtuoso && S.defaults.useStored && !$("credStored").disabled) $("credStored").checked = true;
@@ -876,8 +813,10 @@ $("connect").addEventListener("click", connect);
 $("resetForm").addEventListener("click", () => { applyForm({ ...S.defaults, useStored: S.defaults.useStored }); $("timeout").value = S.defaults.timeout; $("limit").value = S.defaults.limit; updateForm(); setStatus($("connStatus"), "Defaults restored."); });
 $("tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showTab(b.dataset.tab); });
 $("tabs").addEventListener("keydown", (e) => { if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return; const tabs = [...document.querySelectorAll(".tab")]; const i = tabs.findIndex((t) => t.dataset.tab === S.tab); const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; n.focus(); showTab(n.dataset.tab); });
-for (const id of ["fCatalog", "fSchema", "fObject"]) $(id).addEventListener("input", renderTree);
-$("tree").addEventListener("keydown", treeKeys);
+$("qCatalog").addEventListener("change", loadSchemas);
+$("qSchema").addEventListener("change", loadObjects);
+$("qObject").addEventListener("input", renderObjects);
+$("kinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { S.kind = b.dataset.kind; loadObjects(); } });
 $("sql").addEventListener("input", () => { S.sqlDirty = true; });
 $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runQuery(); } });
 $("run").addEventListener("click", runQuery);

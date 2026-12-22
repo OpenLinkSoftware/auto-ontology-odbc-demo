@@ -287,10 +287,10 @@ SESSION = Session()
 
 
 class Navigator:
-    """The object tree's connections: one per catalog opened, because a connector covers one catalog.
+    """The object lookups' connections: one per catalog used, because a connector covers one catalog.
 
-    Separate from SESSION, which holds the catalog as ingestion reads it. The tree asks the driver for one
-    level at a time, so it never lists a whole database.
+    Separate from SESSION, which holds the catalog as ingestion reads it. Each lookup asks the driver only for
+    what the catalog and schema chosen so far cover.
     """
 
     def __init__(self) -> None:
@@ -315,7 +315,7 @@ class Navigator:
             others = [name for name in self.dbs if name != self.home]
             if len(others) >= 5:
                 self.dbs.pop(others[0]).close()
-            self.dbs[catalog], _ = build_connector(self.form, catalog=catalog or None, schemas=None, label=f"tree-{catalog or 'default'}")
+            self.dbs[catalog], _ = build_connector(self.form, catalog=catalog or None, schemas=None, label=f"lookup-{catalog or 'default'}")
         return self.dbs[catalog]
 
 
@@ -445,7 +445,6 @@ def api_env(_: dict[str, Any]) -> dict[str, Any]:
             "kind": "dsn",
             "dsn": default,
             "user": "dba",
-            "catalog": "Demo",
             "useStored": True,
             "timeout": 5,
             "limit": 50,
@@ -495,7 +494,7 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
     form = body["form"]
     catalog = (body.get("catalog") or "").strip()
     with NAV.lock, SESSION.lock:
-        db, url = build_connector(form, catalog=catalog or None, schemas=None, label="tree")
+        db, url = build_connector(form, catalog=catalog or None, schemas=None, label="lookup")
         try:
             names = sorted(set(db._catalog_names()), key=str.casefold)
         except pyodbc.Error as exc:
@@ -507,33 +506,60 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
         if home and home not in names:
             names.insert(0, home)
         NAV.form, NAV.home, NAV.dbs = dict(form), home, {home: db}
-        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home}
+        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home,
+                "user": _name(db._getinfo(47))}  # SQL_USER_NAME
+
+
+ANY = "%"  # ODBC's search pattern for "all"
 
 
 def api_schemas(body: dict[str, Any]) -> dict[str, Any]:
-    """A catalog's schemas; none when the engine has no such level, as on MySQL and SQLite."""
+    """The schemas of one catalog, or of all of them for ``%``."""
+    catalog = body.get("catalog") or ""
     with NAV.lock:
-        db = NAV.db(body.get("catalog") or "")
-        rows = _driver_call(lambda: db._catalog_rows("tables", probe=True, catalog="", schema="%", table=""))
-        return {"schemas": sorted({_name(r[1]) for r in rows} - {""}, key=str.casefold)}
+        db = NAV.db(NAV.home if catalog == ANY else catalog)
+        if not catalog:
+            # No catalogs (Oracle): ask for the schema names alone (SQL_ALL_SCHEMAS), which is quick on a large database.
+            rows = _driver_call(lambda: db._catalog_rows("tables", probe=True, catalog="", schema=ANY, table=""))
+        else:
+            # That call is not limited to a catalog, so a catalog's schemas are those its tables and views are in.
+            rows = _driver_call(lambda: _matching(db, "tables", catalog, ANY))
+    names = {_name(r[1]) for r in rows}
+    return {"schemas": sorted(names - {""}, key=str.casefold), "none": "" in names}
+
+
+def _matching(db: Any, function: str, catalog: str, schema: str) -> list[Any]:
+    """Rows of a catalog call for a catalog and schema, either of which may be ``%``; schema "" is objects with none."""
+    if catalog != ANY and schema != ANY:
+        return _listed(db, function, schema or None)
+    names = {} if not catalog else {"catalog": ANY if catalog == ANY else db._pattern(catalog)}
+    if schema:
+        names["schema"] = ANY if schema == ANY else db._pattern(schema)
+    # The object is given as % too: a driver may read a lone catalog % as a request for the catalogs' names.
+    rows = db._catalog_rows(function, **names, **{"tables": {"table": ANY}, "procedures": {"procedure": ANY}}[function])
+    return [r for r in rows if (catalog == ANY or db._in_scope(r[0])) and (schema == ANY or _name(r[1]) == schema)]
 
 
 def api_objects(body: dict[str, Any]) -> dict[str, Any]:
-    """Tables and views, or procedures, of one schema. Procedures are apart because a schema can hold thousands."""
-    schema = body.get("schema") or None
+    """Tables and views, or procedures, within a catalog and schema. Procedures are apart: there can be thousands."""
+    catalog, schema = body.get("catalog") or "", body.get("schema") or ""
     with NAV.lock:
-        db = NAV.db(body.get("catalog") or "")
-        if body.get("procedures"):
-            rows = _driver_call(lambda: _listed(db, "procedures", schema))
-            # An overloaded routine is listed once per signature. PROCEDURE_TYPE 2 is a function.
-            kinds = {_name(r[2]): "function" if len(r) > 7 and r[7] == 2 else "procedure" for r in rows}
-            return {"procedures": [{"name": n, "kind": kinds[n]} for n in sorted(kinds, key=str.casefold)]}
-        rows = _driver_call(lambda: _listed(db, "tables", schema))
+        db = NAV.db(NAV.home if catalog == ANY else catalog)
+        rows = _driver_call(lambda: _matching(db, "procedures" if body.get("procedures") else "tables", catalog, schema))
+
+    def listed(chosen: Any) -> list[dict[str, str]]:
+        # One entry per name: an overloaded routine comes once per signature.
+        unique = {(_name(r[0]) or (catalog if catalog != ANY else ""), _name(r[1]), _name(r[2])) for r in chosen}
+        return [dict(zip(("catalog", "schema", "name"), key)) for key in sorted(unique, key=lambda k: (k[2].casefold(), k))]
+
+    if body.get("procedures"):
+        return {"procedures": listed(rows)}
     shown = [r for r in rows if _name(r[3]).upper() not in ("SYSTEM TABLE", "SYSTEM VIEW", "SYNONYM", "ALIAS")]
-    out: dict[str, Any] = {"tables": [], "views": [], "hidden": len(rows) - len(shown)}
-    for r in sorted(shown, key=lambda r: _name(r[2]).casefold()):
-        out["tables" if db._table_type(r[3]) == "base table" else "views"].append(_name(r[2]))
-    return out
+    return {
+        "tables": listed(r for r in shown if db._table_type(r[3]) == "base table"),
+        "views": listed(r for r in shown if db._table_type(r[3]) != "base table"),
+        "hidden": len(rows) - len(shown),
+    }
 
 
 def _part(call: Any) -> dict[str, Any]:
@@ -616,7 +642,7 @@ def api_procedure(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_connect(body: dict[str, Any]) -> dict[str, Any]:
-    form = NAV.form if body.get("fromTree") else body["form"]
+    form = NAV.form if body.get("fromLookup") else body["form"]
     if not form:
         raise ApiError("Connect first.", 409, "NotConnected")
     catalog = (body.get("catalog") or "").strip() or None
@@ -771,7 +797,7 @@ def is_read_only(sql: str, dialect: str) -> tuple[bool, str]:
 
 
 def _sql_connector() -> Any:
-    """What the SQL box runs on: the tree's first connection, else the one ingestion read from."""
+    """What the SQL box runs on: the lookups' first connection, else the one ingestion read from."""
     return NAV.dbs.get(NAV.home) or _need_session().db
 
 
