@@ -820,8 +820,8 @@ def api_extract(_: dict[str, Any]) -> dict[str, Any]:
             {"name": "Connect through ODBC", "status": "done", "detail": f"{s.db.dbms_name}, dialect {s.db.dialect}"},
             {"name": "Extract catalog (extract_tabular_db_data)", "status": "done",
              "detail": f"{len(s.data['tables'])} tables and views, {len(s.data['columns'])} columns, {len(s.data['fks'])} foreign keys in {s.extract_seconds:.1f}s"},
-            {"name": "Write catalog to Postgres", "status": "not run", "detail": "needs the Auto-Ontology Postgres + pgvector store"},
-            {"name": "Embed tables and columns", "status": "not run", "detail": "needs an embedding model endpoint"},
+            {"name": "Write catalog to a relational and vector store", "status": "not run", "detail": "needs a DBMS that holds tables and vector indexes"},
+            {"name": "Embed tables and columns", "status": "not run", "detail": "needs an embedding model: an endpoint, or one the DBMS runs itself"},
             {"name": "Compile the semantic layer", "status": "not run", "detail": "needs reasoning and embedding model endpoints"},
         ],
     }

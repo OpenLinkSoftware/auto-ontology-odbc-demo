@@ -250,6 +250,12 @@
         <h2>Auto-Ontology ingestion, stage by stage</h2>
         <div class="tiles" id="tiles"></div>
         <div id="stages"></div>
+        <div class="hint" style="margin-top:8px">The store need not be one product. Auto-Ontology currently writes to PostgreSQL with pgvector.
+          Virtuoso, reached through ODBC like the sources here, could fill the same role: it keeps relational tables, has a
+          <a href="https://www.openlinksw.com/virtuoso/docs/vector-index/" target="_blank" rel="noopener noreferrer">native vector index</a>
+          over <a href="https://www.openlinksw.com/virtuoso/docs/vector-index/howto-sql-vector-index/" target="_blank" rel="noopener noreferrer">SQL text columns</a>,
+          and can create the embeddings itself. See it live at <a href="https://vec.demo.openlinksw.com/sparql" target="_blank" rel="noopener noreferrer">vec.demo.openlinksw.com</a>.
+          Auto-Ontology would need a storage backend for it, which does not exist yet.</div>
         <div id="parts"></div>
       </div>
     </div>

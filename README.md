@@ -67,6 +67,10 @@ See Setup above for how to start it.
   connector's `extract_tabular_db_data`. On Oracle through OpenLink Multi-Tier that times out
   until [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) is in the connector; the
   lookups and SQL do not depend on it.
+- **Ingest stages not run.** After reading the catalog, ingestion writes it to a relational and vector store. Auto-Ontology
+  currently uses PostgreSQL with pgvector. Virtuoso, reached through ODBC, could fill the same role with its
+  [native vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/), live at
+  [vec.demo.openlinksw.com](https://vec.demo.openlinksw.com/sparql), but Auto-Ontology has no storage backend for it yet.
 - **Draft ontology** has two views. *1 · Ossie Ontology* is what Auto-Ontology stores
   (relational rows in its PostgreSQL database, exchanged as Ossie YAML). *2 · RDF
   Ontology* is **not** stored by Auto-Ontology: the demo generates it on demand, as an
