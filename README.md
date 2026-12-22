@@ -221,3 +221,7 @@ returned 200 for Turtle and RDF/XML after the rule corrections described above.
 removes the two virtual directories. It leaves the rewrite-rule lists, and the SQL views
 the view script created in the source schema (`Demo.demo.odbcdemo__Total`). Rollback has not
 been run against a live server.
+
+## License
+
+Copyright 2026 OpenLink Software. Licensed under the [Apache License, Version 2.0](LICENSE).
