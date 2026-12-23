@@ -352,7 +352,7 @@ def shop(monkeypatch: pytest.MonkeyPatch) -> server.Session:
     frame = server.pd.DataFrame
 
     class Database:
-        database_name, dialect, _catalog, _quote = "shop", "postgres", "", '"'
+        database_name, dbms_name, dialect, _catalog, _quote = "shop", "PostgreSQL", "postgres", "", '"'
 
         def qualify(self, schema: str | None, name: str) -> str:
             return f'"{schema}"."{name}"'
@@ -404,6 +404,18 @@ def test_a_table_the_converter_cannot_take_is_in_both_documents(shop) -> None:
     ont = Namespace("http://example.com/app/ontology#")
     assert (ont.OrderDetails, RDF.type, OWL.Class) in ontology
     assert "http://example.com/app/OrderDetails/{OrderID}/{LineNo}#this" in {str(t) for t in mapping.objects(None, RR.template)}
+
+
+def test_shared_terms_are_in_the_mapping_or_left_to_the_rules(shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <http://voc.example/ns#Order> a owl:Class ."
+    monkeypatch.setattr(server, "ONTOLOGIES", {"v": server.ontologies.load("http://voc.example/ns", lambda url: (text, "text/turtle", url))})
+    order = {"Orders": {"iri": "http://voc.example/ns#Order", "relation": "kind"}}
+    for infer in (False, True):
+        result = server.api_reuse_apply({"choices": order, "infer": infer})
+        assert ("voc.example" in result["r2rml"]["turtle"]) is not infer
+        assert "rdfs:subClassOf <http://voc.example/ns#Order>" in result["links"]["turtle"] and result["rules"]["count"] == 1
+    assert server.api_reuse({"remove": "v"})["chosen"] == {}
+    assert "links" not in server.api_ontology({})
 
 
 def test_links_join_on_the_foreign_keys_columns(shop) -> None:

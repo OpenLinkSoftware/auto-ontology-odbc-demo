@@ -6,7 +6,9 @@ A small local server (standard library only) in front of the real connector
 step of the ingestion pipeline (`extract_tabular_db_data`). The page lets you pick
 a DSN (or a File DSN, or a direct driver connection), a catalog and schemas, browse
 what the driver reports, run read-only SQL, see what ingestion would receive, and
-get a deterministic draft ontology as Turtle.
+get a deterministic draft ontology as Turtle, with terms reused from other ontologies
+named by IRI. If the source is Virtuoso, the R2RML mapping can be published there as
+RDF Views, which is the one thing the page writes, and only when asked to.
 
 Run it through `run_iodbc.sh` to use pyodbc built against iODBC. Binds to
 127.0.0.1 only. Passwords are held in memory for the session and never returned to
@@ -27,6 +29,7 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import replace
 from importlib import metadata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,7 +55,10 @@ from auto_ontology.connectors.registry import (  # noqa: E402
     redact_connection_string,
 )
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
+import linkeddata  # noqa: E402
+import ontologies  # noqa: E402
 import r2rml  # noqa: E402
+import rules  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
     convert_auto_ontology_to_ossie_ontology,
@@ -260,6 +266,7 @@ class Session:
         self.data: dict[str, Any] = {}
         self.meta: dict[str, Any] = {}
         self.extract_seconds = 0.0
+        self.form: dict[str, Any] = {}  # how it was opened, for the publisher's own connection
         self.cache: dict[str, Any] = {}
 
     def close(self) -> None:
@@ -268,7 +275,7 @@ class Session:
                 self.db.close()
             except Exception:  # noqa: BLE001
                 pass
-        self.db, self.data, self.meta, self.cache = None, {}, {}, {}
+        self.db, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}
 
 
 SESSION = Session()
@@ -643,6 +650,7 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
             db.close()
             raise ApiError(_pyodbc_message(exc) if isinstance(exc, pyodbc.Error) else str(exc), 400, type(exc).__name__) from exc
         SESSION.db, SESSION.data, SESSION.extract_seconds = db, data, elapsed
+        SESSION.form = dict(form)
         tables = data["tables"]
         SESSION.meta = {"url": url, "catalog": catalog, "schemas": schemas, "available": available}
         return {
@@ -820,8 +828,8 @@ def api_extract(_: dict[str, Any]) -> dict[str, Any]:
             {"name": "Connect through ODBC", "status": "done", "detail": f"{s.db.dbms_name}, dialect {s.db.dialect}"},
             {"name": "Extract catalog (extract_tabular_db_data)", "status": "done",
              "detail": f"{len(s.data['tables'])} tables and views, {len(s.data['columns'])} columns, {len(s.data['fks'])} foreign keys in {s.extract_seconds:.1f}s"},
-            {"name": "Write catalog to Postgres", "status": "not run", "detail": "needs the Auto-Ontology Postgres + pgvector store"},
-            {"name": "Embed tables and columns", "status": "not run", "detail": "needs an embedding model endpoint"},
+            {"name": "Write catalog to a relational and vector store", "status": "not run", "detail": "needs a DBMS that holds tables and vector indexes"},
+            {"name": "Embed tables and columns", "status": "not run", "detail": "needs an embedding model: an endpoint, or one the DBMS runs itself"},
             {"name": "Compile the semantic layer", "status": "not run", "detail": "needs reasoning and embedding model endpoints"},
         ],
     }
@@ -1289,15 +1297,33 @@ def default_base(db: Any, meta: dict[str, Any]) -> str:
     return "http://example.com/" + "".join(re.sub(r"[^A-Za-z0-9._-]+", "-", p) + "/" for p in parts if p)
 
 
+def _virtuoso(db: Any) -> bool:
+    return "virtuoso" in (db.dbms_name or "").casefold()
+
+
+def _starting_base(s: Session) -> str:
+    """Where the base IRI starts: on the server itself for Virtuoso, which can serve it, else a placeholder."""
+    placeholder = default_base(s.db, s.meta)
+    if not _virtuoso(s.db):
+        return placeholder
+    try:
+        name = "-".join(p for p in placeholder.removeprefix("http://example.com/").split("/") if p) or "data"
+        return linkeddata.home(linkeddata.Remote(s.db)) + name + "-rdf/"
+    except Exception:  # noqa: BLE001 - an account that may not read the server's settings
+        return placeholder
+
+
 def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     s = _need_session()
     try:
-        base = r2rml.base_iri(body.get("base") or default_base(s.db, s.meta))
+        base = r2rml.base_iri(body.get("base") or s.cache.get("base") or _starting_base(s))
     except ValueError as exc:
         raise ApiError(str(exc), 400, "ValueError") from exc
-    if s.cache.get("ontology", {}).get("base") == base:
+    links: list[ontologies.Link] = s.cache.get("links") or []
+    state = (base, tuple(links), infer := s.cache.get("infer") is True)
+    if s.cache.get("ontologyState") == state:
         return s.cache["ontology"]
-    result: dict[str, Any] = {"base": base}
+    result: dict[str, Any] = {"base": base, "publishable": _virtuoso(s.db)}
     try:
         result["ossie"] = s.cache.get("ossie") or ossie_documents(s.db, s.data)
         s.cache["ossie"] = result["ossie"]
@@ -1315,9 +1341,137 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
         result["owl"] = {"turtle": sketch, "classes": sketch.count("a owl:Class"), "datatypeProperties": sketch.count("a owl:DatatypeProperty"),
                          "objectProperties": sketch.count("a owl:ObjectProperty"), "derivedFrom": "catalog"}
         maps = _maps_from_catalog(s.db, s.data)
+    result["infer"] = infer
+    if links:
+        added = list(ONTOLOGIES.values())
+        if not infer:
+            ontologies.map_shared(links, maps)
+        derived = rules.derive(links, maps, added, base)
+        result["links"] = {"count": len(links), "turtle": ontologies.cross_references(links, maps, added, base)}
+        result["rules"] = {"count": len(derived), "macros": rules.macros(derived, base + "library"), "spin": rules.spin(derived), "shacl": rules.shacl(derived)}
+        s.cache["rules"] = derived
+    else:
+        s.cache["rules"] = []
     result["r2rml"] = r2rml_mapping(s.db, s.data, maps, base)
-    s.cache["ontology"] = result
+    s.cache.update(ontology=result, ontologyState=state, base=base, maps=maps)
+    s.cache.pop("plan", None)
     return result
+
+
+# --- reusing other ontologies -----------------------------------------------------------------------------
+
+# Kept between sources: an ontology does not depend on which database is open.
+ONTOLOGIES: dict[str, ontologies.Ontology] = {}
+
+
+def _maps(s: Session) -> list[r2rml.ClassMap]:
+    if "maps" not in s.cache:
+        api_ontology({})
+    return s.cache["maps"]
+
+
+def _reuse_state(s: Session) -> dict[str, Any]:
+    maps, added = _maps(s), list(ONTOLOGIES.values())
+    return {"ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
+            "suggested": ontologies.suggest(maps, added), "infer": s.cache.get("infer") is True,
+            "chosen": {x.own: {"iri": x.iri, "relation": x.relation} for x in s.cache.get("links") or []}}
+
+
+def api_reuse(body: dict[str, Any]) -> dict[str, Any]:
+    """What can be reused. With ``add`` or ``remove``, an ontology's IRI, after doing that."""
+    s = _need_session()
+    try:
+        if body.get("add"):
+            added = ontologies.load(str(body["add"]))
+            ONTOLOGIES[added.iri] = added
+    except ontologies.OntologyError as exc:
+        raise ApiError(str(exc), 400, "OntologyError") from exc
+    if body.get("remove"):
+        gone = ONTOLOGIES.pop(str(body["remove"]), None)
+        if gone and s.cache.get("links"):
+            s.cache["links"] = [x for x in s.cache["links"] if any(x.iri in o.terms for o in ONTOLOGIES.values())]
+    return _reuse_state(s)
+
+
+def api_reuse_apply(body: dict[str, Any]) -> dict[str, Any]:
+    s = _need_session()
+    try:
+        s.cache["links"] = ontologies.check(body.get("choices") or {}, _maps(s), list(ONTOLOGIES.values()))
+        s.cache["infer"] = body.get("infer") is True
+    except ontologies.OntologyError as exc:
+        raise ApiError(str(exc), 400, "OntologyError") from exc
+    return api_ontology({})
+
+
+# --- publishing as Linked Data ----------------------------------------------------------------------------
+
+
+def _publisher(s: Session) -> linkeddata.Remote:
+    """A session of its own, so that a failure in the middle cannot disturb the one the page reads with."""
+    if not _virtuoso(s.db):
+        raise ApiError(f"RDF Views are a feature of Virtuoso, and this source is {s.db.dbms_name}.", 400, "NotVirtuoso")
+    db, _ = build_connector(s.form, catalog=None, schemas=None, label="linked-data")
+    return linkeddata.Remote(db)
+
+
+def _publishing(action: Any) -> dict[str, Any]:
+    s = _need_session()
+    remote = _publisher(s)
+    try:
+        return action(s, remote)
+    except linkeddata.LinkedDataError as exc:
+        raise ApiError(str(exc), 400, "LinkedDataError") from exc
+    except pyodbc.Error as exc:
+        raise ApiError(_pyodbc_message(exc), 400, "pyodbc.Error") from exc
+    finally:
+        remote.db.close()
+
+
+def _for_virtuoso(maps: list[r2rml.ClassMap]) -> list[r2rml.ClassMap]:
+    """*maps* without a datatype on floating-point columns, whose values then keep the column's own type.
+
+    Asked for xsd:double, Virtuoso refuses a REAL column and gives plain text for a DOUBLE PRECISION one.
+    """
+    return [replace(m, values=[(p, c, "" if t == "xsd:double" else t) for p, c, t in m.values]) for m in maps]
+
+
+def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
+    """The quad maps as Virtuoso would make them, and what publishing them would do. Changes nothing."""
+
+    def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        result = api_ontology({})
+        base = result["base"]
+        if linkeddata.is_ours(remote, linkeddata.Names(base)):
+            s.cache.pop("plan", None)
+            return {"base": base, "published": True}
+        usable = [m for m in _maps(s) if m.key]
+        if not usable:
+            raise linkeddata.LinkedDataError("No table here has a primary key, so there are no rows that can be named.")
+        mapping = r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
+        plan = linkeddata.prepare(remote, base=base, ontology_ttl=result["owl"]["turtle"] + "\n" + result.get("links", {}).get("turtle", ""),
+                                  mapping_ttl=mapping, classes=[m.term for m in usable], tables=[m.table for m in usable], rules=s.cache["rules"])
+        s.cache["plan"] = plan
+        return {"base": base, "published": False, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
+                "engines": plan.engines, "rules": len(plan.rules), "infer": result["infer"],
+                "privateTables": plan.private_tables, "collisions": plan.collisions,
+                "graphs": {"data": plan.names.data, "ontology": plan.names.ontology, "mapping": plan.names.mapping}}
+
+    return _publishing(action)
+
+
+def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
+    def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        plan = s.cache.get("plan")
+        if plan is None or plan.names.base != body.get("base"):
+            raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
+        s.cache.pop("plan")
+        return linkeddata.publish(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
+
+    return _publishing(action)
+
+
+def api_views_remove(body: dict[str, Any]) -> dict[str, Any]:
+    return _publishing(lambda _s, remote: linkeddata.remove(remote, str(body.get("base") or "")))
 
 
 ROUTES = {
@@ -1335,6 +1489,11 @@ ROUTES = {
     "/api/query": api_query,
     "/api/extract": api_extract,
     "/api/ontology": api_ontology,
+    "/api/reuse": api_reuse,
+    "/api/reuse/apply": api_reuse_apply,
+    "/api/views/plan": api_views_plan,
+    "/api/views/publish": api_views_publish,
+    "/api/views/remove": api_views_remove,
 }
 
 

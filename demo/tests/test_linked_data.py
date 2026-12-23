@@ -1,0 +1,429 @@
+"""Reusing other ontologies, and publishing RDF Views. Nothing here reaches the network or a database."""
+
+from __future__ import annotations
+
+import copy
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from rdflib import OWL, RDF, RDFS, SKOS, Graph, Namespace, URIRef
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import linkeddata  # noqa: E402
+import ontologies  # noqa: E402
+import r2rml  # noqa: E402
+import rules  # noqa: E402
+import server  # noqa: E402
+
+VOC = """@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix v: <http://voc.example/ns#> . @prefix dc: <http://purl.org/dc/elements/1.1/> .
+<http://voc.example/ns> a owl:Ontology ; rdfs:label "Ein Vokabular"@de, "A vocabulary"@en .
+v:Thing a owl:Class . v:Request a owl:Class ; rdfs:subClassOf v:Thing .
+v:Order a owl:Class ; rdfs:subClassOf v:Request, rdfs:Resource ; rdfs:label "Order"@en ; rdfs:comment "A  request\\n to buy."@en .
+v:orderDate a rdf:Property, owl:DatatypeProperty . v:customer a owl:ObjectProperty . v:note a rdf:Property .
+dc:title a rdf:Property . rdfs:Thing a rdfs:Class ."""
+V = "http://voc.example/ns#"
+RR = Namespace("http://www.w3.org/ns/r2rml#")
+ONT = Namespace("http://localhost:8890/shop/ontology#")
+BASE = "http://localhost:8890/shop/"
+
+
+def reader(text: str = VOC, media: str = "text/turtle"):
+    return lambda url: (text.encode(), media, url)
+
+
+@pytest.fixture
+def voc() -> ontologies.Ontology:
+    return ontologies.load("http://voc.example/ns#", reader())
+
+
+@pytest.fixture
+def maps() -> list[r2rml.ClassMap]:
+    return [
+        r2rml.ClassMap("Orders", "Shop.app.Orders", ["ID"], [("Orders_order_date", "OrderDate", "xsd:date"), ("Orders_total", "Total", "xsd:double")],
+                       [("Orders_customers", "Customers", [("CustomerID", "ID")])]),
+        r2rml.ClassMap("Customers", "Shop.app.Customers", ["ID"], [("Customers_notes", "Notes", "xsd:string")]),
+    ]
+
+
+# --- ontologies ---------------------------------------------------------------------------------------------
+
+
+def test_an_ontology_lists_its_own_terms_and_not_those_it_borrows(voc) -> None:
+    assert voc.title == "A vocabulary"
+    assert {t.iri.removeprefix(V): t.kind for t in voc.terms.values()} == {"Order": "class", "Request": "class", "Thing": "class", "orderDate": "datatype", "customer": "object", "note": "property"}
+    assert voc.terms[V + "Order"].comment == "A request to buy."
+
+
+def test_terms_behind_a_redirecting_address_are_found() -> None:
+    assert V + "Order" in ontologies.load("http://purl.example/voc", reader()).terms
+
+
+@pytest.mark.parametrize("iri", ["ftp://voc.example/ns", "file:///etc/passwd", "voc", "http://voc.example/a b", 'http://voc.example/"x'])
+def test_only_web_addresses_are_read(iri: str) -> None:
+    with pytest.raises(ontologies.OntologyError, match="web address"):
+        ontologies.load(iri, lambda _: pytest.fail("read"))
+
+
+@pytest.mark.parametrize(("text", "media", "said"), [("<html>", "text/html", "not RDF"), ("not turtle", "text/turtle", "not valid"), ("", "text/turtle", "declares no")])
+def test_a_document_that_is_no_ontology_is_refused_with_the_reason(text: str, media: str, said: str) -> None:
+    with pytest.raises(ontologies.OntologyError, match=said):
+        ontologies.load("http://voc.example/ns", reader(text, media))
+
+
+def test_a_redirect_cannot_leave_the_web() -> None:
+    with pytest.raises(ontologies.OntologyError, match="not a web address"):
+        ontologies._HttpOnly().redirect_request(None, None, 302, "", {}, "ftp://voc.example/x")
+
+
+def test_suggestions_match_names_and_kinds(maps, voc) -> None:
+    assert ontologies.suggest(maps, [voc]) == {
+        "Orders": V + "Order", "Orders_order_date": V + "orderDate", "Orders_customers": V + "customer", "Customers_notes": V + "note"}
+
+
+@pytest.mark.parametrize(("own", "iri", "said"), [
+    ("Orders", V + "orderDate", "is a class, but"), ("Orders_total", V + "customer", "for values, but"), ("Orders_customers", V + "orderDate", "for links, but"),
+    ("Orders", "http://elsewhere.example/X", "No ontology added"), ("Nothing", V + "Order", "no term called"), ("Orders", V + 'Order> . <x', "No ontology added")])
+def test_a_choice_that_cannot_work_is_refused(maps, voc, own: str, iri: str, said: str) -> None:
+    with pytest.raises(ontologies.OntologyError, match=said):
+        ontologies.check({own: {"iri": iri}}, maps, [voc])
+
+
+@pytest.mark.parametrize(("own", "iri", "relation"), [("Orders", "Order", "inverse"), ("Orders_order_date", "orderDate", "inverse"), ("Orders", "Order", "wrong")])
+def test_only_a_link_has_an_inverse(maps, voc, own: str, iri: str, relation: str) -> None:
+    with pytest.raises(ontologies.OntologyError, match="cannot be related"):
+        ontologies.check({own: {"iri": V + iri, "relation": relation}}, maps, [voc])
+
+
+def chosen(maps, voc, **others: tuple[str, str]) -> list[ontologies.Link]:
+    choices = {own: {"iri": iri} for own, iri in ontologies.suggest(maps, [voc]).items()}
+    return ontologies.check(choices | {own: {"iri": iri, "relation": relation} for own, (iri, relation) in others.items()}, maps, [voc])
+
+
+def test_reused_terms_are_in_the_ontology_and_the_mapping_beside_the_own_ones(maps, voc) -> None:
+    links = chosen(maps, voc, Orders_total=(" ", "kind"))
+    said = Graph().parse(data=ontologies.cross_references(links, maps, [voc], BASE))
+    ontologies.map_shared(links, maps)
+    assert (ONT.Orders, RDFS.subClassOf, URIRef(V + "Order")) in said
+    assert (ONT.Orders_customers, RDFS.subPropertyOf, URIRef(V + "customer")) in said
+    mapping = Graph().parse(data=r2rml.turtle(maps, BASE))
+    assert set(mapping.objects(None, RR["class"])) == {ONT.Orders, ONT.Customers, URIRef(V + "Order")}
+    for own, iri in (("Orders_order_date", "orderDate"), ("Orders_customers", "customer")):
+        (place,) = mapping.subjects(RR.predicate, ONT[own])
+        assert set(mapping.objects(place, RR.predicate)) == {ONT[own], URIRef(V + iri)}
+    (total,) = mapping.subjects(RR.predicate, ONT.Orders_total)
+    assert len(list(mapping.objects(total, RR.predicate))) == 1
+
+
+def test_each_relation_is_said_in_its_own_words(maps, voc) -> None:
+    links = chosen(maps, voc, Orders=(V + "Order", "same"), Orders_customers=(V + "customer", "inverse"), Customers_notes=(V + "note", "close"), Orders_order_date=(V + "orderDate", "same"))
+    said = Graph().parse(data=ontologies.cross_references(links, maps, [voc], BASE))
+    assert {(ONT.Orders, OWL.equivalentClass, URIRef(V + "Order")), (ONT.Orders_customers, OWL.inverseOf, URIRef(V + "customer")),
+            (ONT.Customers_notes, SKOS.closeMatch, URIRef(V + "note")), (ONT.Orders_order_date, OWL.equivalentProperty, URIRef(V + "orderDate"))} <= set(said)
+    ontologies.map_shared(links, maps)
+    mapping = r2rml.turtle(maps, BASE)
+    assert V + "Order>" in mapping and V + "orderDate>" in mapping
+    assert V + "customer>" not in mapping and V + "note>" not in mapping  # a mapping cannot say the one, and must not say the other
+
+
+# --- inference rules ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def derived(maps, voc) -> list[rules.Rule]:
+    links = chosen(maps, voc, Orders_customers=(V + "customer", "inverse"), Customers_notes=(V + "note", "close"), Customers=(V + "Order", "kind"))
+    return rules.derive(links, maps, [voc], BASE)
+
+
+def test_rules_follow_the_hierarchy_and_gather_every_source(derived) -> None:
+    by = {r.shared.removeprefix(V): r for r in derived}
+    assert set(by) == {"Order", "Request", "Thing", "orderDate", "customer"}  # and nothing for the near match
+    assert {s.own for s in by["Thing"].sources} == {str(ONT.Orders), str(ONT.Customers)}
+    assert [s.inverse for s in by["customer"].sources] == [True] and by["customer"].sources[0].of == str(ONT.Orders)
+
+
+def test_a_hierarchy_that_goes_in_circles_ends(maps) -> None:
+    round_ = ontologies.load("http://voc.example/ns", reader(VOC + " v:Thing rdfs:subClassOf v:Order ."))
+    links = ontologies.check({"Orders": {"iri": V + "Order"}}, maps, [round_])
+    assert len(rules.derive(links, maps, [round_], BASE)) == 3
+
+
+def test_a_table_without_a_key_has_no_rows_to_find(maps, voc) -> None:
+    maps[1].key = []
+    links = ontologies.check({"Customers": {"iri": V + "Order"}, "Customers_notes": {"iri": V + "note"}}, maps, [voc])
+    assert rules.derive(links, maps, [voc], BASE) == []
+
+
+def test_macros_replace_the_shared_pattern(derived) -> None:
+    text = rules.macros(derived, BASE + "library")
+    assert text.count("defmacro") == len(derived) and text.count("union") == 3
+    assert f"{{ ?s <{V}customer> ?v }}\n    {{ ?v <{ONT}Orders_customers> ?s }}" in text
+    assert text.count("{") == text.count("}") and text.endswith("ask where { <nosuch> <nosuch> <nosuch> }")
+
+
+@pytest.mark.parametrize(("form", "predicate"), [("spin", "http://spinrdf.org/sp#text"), ("shacl", "http://www.w3.org/ns/shacl#construct")])
+def test_spin_and_shacl_say_the_same_in_queries_that_work(derived, form: str, predicate: str) -> None:
+    said = Graph().parse(data=getattr(rules, form)(derived))
+    data = Graph().parse(data=f"<urn:o> a <{ONT.Orders}> ; <{ONT.Orders_customers}> <urn:c> . <urn:c> a <{ONT.Customers}> .")
+    out = Graph()
+    for query in said.objects(None, URIRef(predicate)):
+        out += data.query(str(query)).graph
+    assert (URIRef("urn:c"), URIRef(V + "customer"), URIRef("urn:o")) in out
+    assert (URIRef("urn:o"), RDF.type, URIRef(V + "Thing")) in out and (URIRef("urn:c"), RDF.type, URIRef(V + "Request")) in out
+    assert len(list(said.subjects(URIRef(predicate), None))) == sum(len(r.sources) for r in derived)
+
+
+def test_each_engine_is_only_asked_what_it_can_answer(derived) -> None:
+    asked = {e: [t.shared for t in rules.trials(derived, e, "urn:g")] for e in ("macros", "spin", "shacl", "builtin")}
+    assert len(asked["macros"]) == 3 and asked["shacl"] == asked["spin"]
+    assert len(asked["spin"]) == 2 and "orderDate" in asked["spin"][1]
+    assert all(f"?s a <{ONT}" in q for q in asked["spin"]) and not any("customer>" in q for q in asked["spin"])
+    assert len(asked["builtin"]) == 1 and "customer" in asked["builtin"][0]
+
+
+# --- publishing ---------------------------------------------------------------------------------------------
+
+
+class Remote:
+    """Stands in for a server: the graphs it holds, whether the quad map exists, and what was run."""
+
+    def __init__(self, *, fails: str = "", folder_taken: bool = False, private: bool = True) -> None:
+        self.graphs: dict[str, str] = {}
+        self.quad_map, self.fails, self.folder_taken, self.private, self.ran = False, fails, folder_taken, private, []
+        self.db = self
+        self.lacks: set[str] = set()
+        self.libraries: set[str] = set()
+
+    def _maybe_fail(self, what: str) -> None:
+        self.ran.append(what)
+        if self.fails and self.fails in what:
+            raise linkeddata.LinkedDataError("the server said no")
+
+    def execute(self, sql: str, *_: object):
+        self._maybe_fail(sql)
+        if "granted" in sql:
+            return server.pd.DataFrame([["Shop.app.Orders"]] if "granted" in self.graphs.get(BASE + "r2rml#", "") else [])
+        if "RULE_SET" in sql or "SHACL_RULES" in sql:
+            if "SHACL_RULES" in sql:
+                self.libraries.add(sql.split("'")[3])
+            return server.pd.DataFrame()
+        if "<nosuch>" in sql:
+            if not any(f"<{x}>" in sql for x in self.libraries):
+                raise RuntimeError("SP031: SPARQL compiler: Unknown SPARQL macro library")
+            return server.pd.DataFrame([[0]])
+        if V in sql:  # asked in shared terms: only a library that is there and named finds anything
+            return server.pd.DataFrame([["a"], [None]] if any(f"macro-lib <{x}>" in sql for x in self.libraries) else [])
+        if "DISTINCT" in sql:
+            return server.pd.DataFrame([["a"]])
+        if "?s a <" in sql:
+            return server.pd.DataFrame([[BASE + "Orders/1#this"]] if self.quad_map else [])
+        return server.pd.DataFrame()
+
+    def scalar(self, sql: str, *_: object):
+        self.ran.append(sql)
+        if "__proc_exists" in sql:
+            return None if any(x in sql for x in self.lacks) else 1
+        if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl)>", sql):
+            return int(f"r2rml#{noted[1]}>" in self.graphs.get(BASE + "r2rml#", ""))
+        if "UserMaps" in sql:
+            return int(self.quad_map)
+        if linkeddata.MARK in sql:
+            return int(linkeddata.MARKED_BY in self.graphs.get(BASE + "r2rml#", ""))
+        if "HTTP_PATH" in sql:
+            return int(self.folder_taken)
+        if "SYS_GRANTS" in sql:
+            return int(not self.private)
+        return 2 if sql.startswith("SELECT length") else "x"
+
+    def text(self, expression: str) -> str:
+        return f"create macro library <{BASE}rules#>" if "DEFSPIN" in expression else "create quad maps"
+
+    def define(self, sparql: str) -> None:
+        self._maybe_fail(sparql)
+        name = re.search(r"(?i)library <([^>]+)>", sparql)
+        if name:
+            (self.libraries.discard if sparql.startswith("DROP") else self.libraries.add)(name[1])
+        else:
+            self.quad_map = not sparql.startswith("DROP")
+
+    def load(self, turtle: str, graph: str) -> None:
+        self._maybe_fail(f"load {graph}")
+        self.graphs[graph] = self.graphs.get(graph, "") + turtle
+
+    def triples(self, graph: str) -> int:
+        return len(self.graphs.get(graph, ""))
+
+    def clear(self, graph: str) -> None:
+        self._maybe_fail(f"clear {graph}")
+        self.graphs.pop(graph, None)
+
+
+def plan(remote: Remote, base: str = BASE, rules: list | None = None) -> linkeddata.Plan:
+    return linkeddata.prepare(remote, base=base, ontology_ttl="ontology", mapping_ttl="mapping", classes=["Orders"], tables=["Shop.app.Orders"], rules=rules)
+
+
+@pytest.fixture(autouse=True)
+def rewrite_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(linkeddata, "_rules", lambda remote, _: remote._maybe_fail("rules") or "2 virtual directories")
+
+
+def answers(iri: str, accept: str) -> dict:
+    if accept == "text/html":
+        return {"status": 303, "location": "http://localhost:8890/describe/?uri=x", "body": ""}
+    return {"status": 200, "location": "", "body": f"<{iri}> a <{ONT}Orders> ."}
+
+
+@pytest.mark.parametrize("base", ["http://localhost:8890/", "http://localhost:8890/shop", "urn:shop:", "http://localhost/a'b/", "http://localhost/a>b/", "http://localhost/a b/", "http://localhost/a{b}/"])
+def test_a_base_iri_that_cannot_be_served_or_quoted_is_refused(base: str) -> None:
+    with pytest.raises(linkeddata.LinkedDataError, match="web address on this server"):
+        linkeddata.Names(base)
+
+
+def test_reviewing_leaves_nothing_behind() -> None:
+    remote = Remote()
+    assert plan(remote).private_tables == ["Shop.app.Orders"]
+    assert remote.graphs == {} and not remote.quad_map
+
+
+def test_publishing_and_removing() -> None:
+    remote = Remote()
+    result = linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    assert result["published"] and all(s["status"] == "done" for s in result["steps"]) and all(c["ok"] for c in result["checks"])
+    assert remote.quad_map and "GRANT SELECT ON Shop.app.Orders TO SPARQL_SELECT" in remote.ran
+    assert plan(remote).collisions == ["RDF Views made by this demo are already published under this base IRI. Remove them first."]
+    assert linkeddata.remove(remote, BASE)["removed"]
+    assert remote.graphs == {} and not remote.quad_map and "REVOKE SELECT ON Shop.app.Orders FROM SPARQL_SELECT" in remote.ran
+
+
+@pytest.mark.parametrize(("engine", "library"), [("macros", "library"), ("spin", "rules#"), ("shacl", "library")])
+def test_rules_are_made_tried_and_removed(derived, engine: str, library: str) -> None:
+    remote = Remote()
+    result = linkeddata.publish(remote, plan(remote, rules=derived), open_tables=True, engine=engine, get=answers)
+    assert result["published"] and all(s["status"] == "done" for s in result["steps"])
+    assert remote.libraries == {BASE + library}
+    assert result["trials"] and all((t["ok"], t["found"], t["expected"], t["without"]) == (True, 1, 1, 0) for t in result["trials"])
+    assert linkeddata.remove(remote, BASE)["removed"]
+    assert remote.libraries == set() and remote.graphs == {}
+
+
+def test_rules_that_find_nothing_are_reported(derived, monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = Remote()
+    monkeypatch.setattr(linkeddata, "_make_rules", lambda *_: "said it worked")
+    result = linkeddata.publish(remote, plan(remote, rules=derived), open_tables=True, engine="macros", get=answers)
+    assert result["published"] and result["steps"][-1]["status"] == "failed" and not any(t["ok"] for t in result["trials"])
+
+
+def test_rules_that_cannot_be_made_undo_the_rest(derived) -> None:
+    remote = Remote()
+    ready = plan(remote, rules=derived)
+    remote.fails = "create macro library"
+    assert not linkeddata.publish(remote, ready, open_tables=True, engine="macros", get=answers)["published"]
+    assert remote.graphs == {} and not remote.quad_map
+    assert not [r for r in remote.ran if r.startswith("DROP SILENT SPIN")]  # dropping one that is not there can hang
+
+
+def test_only_what_the_server_has_is_offered(derived) -> None:
+    remote = Remote()
+    remote.lacks = {"SHACL"}
+    ready = plan(remote, rules=derived)
+    assert ready.engines == ["macros", "spin", "builtin"] and plan(remote).engines == []
+    with pytest.raises(linkeddata.LinkedDataError, match="cannot make rules of that kind"):
+        linkeddata.publish(remote, ready, open_tables=True, engine="shacl")
+    remote.lacks = {"R2RML_DEREF_RULES"}
+    with pytest.raises(linkeddata.LinkedDataError, match="lacks DB.DBA.R2RML_DEREF_RULES"):
+        plan(remote)
+
+
+def test_no_library_is_dropped_that_was_not_made() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    linkeddata.remove(remote, BASE)
+    assert not [r for r in remote.ran if "SPIN LIBRARY" in r]
+
+
+def test_making_tables_public_needs_consent() -> None:
+    remote = Remote()
+    with pytest.raises(linkeddata.LinkedDataError, match="cannot read these tables"):
+        linkeddata.publish(remote, plan(remote), open_tables=False)
+    assert remote.graphs == {}
+
+
+def test_tables_already_public_are_neither_granted_nor_taken_back() -> None:
+    remote = Remote(private=False)
+    linkeddata.publish(remote, plan(remote), open_tables=False, get=answers)
+    linkeddata.remove(remote, BASE)
+    assert not [r for r in remote.ran if r.startswith(("GRANT", "REVOKE"))]
+
+
+@pytest.mark.parametrize("fails", [f"load {BASE}ontology#", "create quad maps", "GRANT", "rules"])
+def test_a_failure_is_reported_and_undone(fails: str) -> None:
+    remote = Remote()
+    ready = plan(remote)
+    remote.fails = fails
+    result = linkeddata.publish(remote, ready, open_tables=True, get=answers)
+    assert not result["published"] and "the server said no" in [s["detail"] for s in result["steps"]]
+    assert remote.graphs == {} and not remote.quad_map
+
+
+def test_what_is_there_already_is_not_touched() -> None:
+    remote = Remote(folder_taken=True)
+    remote.graphs[BASE + "ontology#"] = "someone's"
+    ready = plan(remote)
+    assert len(ready.collisions) == 2
+    with pytest.raises(linkeddata.LinkedDataError, match="already"):
+        linkeddata.publish(remote, ready, open_tables=True)
+    with pytest.raises(linkeddata.LinkedDataError, match="Nothing made by this demo"):
+        linkeddata.remove(remote, BASE)
+    assert remote.graphs == {BASE + "ontology#": "someone's"}
+
+
+def test_an_unfinished_removal_can_be_tried_again() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    remote.fails = "DROP SILENT"
+    assert not linkeddata.remove(remote, BASE)["removed"]
+    remote.fails = ""
+    assert linkeddata.remove(remote, BASE)["removed"] and remote.graphs == {}
+
+
+def test_a_compile_error_reported_as_a_row_is_raised() -> None:
+    class Cursor:
+        description = True
+
+        def execute(self, _: str) -> None: ...
+        def close(self) -> None: ...
+        def fetchall(self) -> list:
+            return [("00000", "fine\x00"), ("22023", "The datatype is not supported")]
+
+    db = type("Db", (), {"conn": type("Conn", (), {"cursor": lambda _: Cursor()})()})()
+    with pytest.raises(linkeddata.LinkedDataError, match="22023 The datatype is not supported"):
+        linkeddata.Remote(db).define("x")
+
+
+def test_the_quad_map_is_named_as_virtuoso_names_it() -> None:
+    assert linkeddata.quad_map_iri(linkeddata.Names("http://localhost:8890/aodemo/")) == "urn:qm:0620f11fc920fd2781927404f814d73c2e597909"
+
+
+@pytest.mark.parametrize(("status", "body", "ok"), [(404, "", False), (200, "<html>", False), (200, "<http://x> a <http://y> .", False)])
+def test_an_iri_must_answer_about_itself(status: int, body: str, ok: bool) -> None:
+    program, _ = linkeddata.check_iris([BASE + "Orders/1#this"], lambda *_: {"status": status, "location": "", "body": body})
+    assert program["ok"] is ok
+
+
+def test_floating_point_columns_keep_their_own_type_in_virtuoso(maps) -> None:
+    before = copy.deepcopy(maps)
+    text = r2rml.turtle(server._for_virtuoso(maps), BASE)
+    assert "xsd:double" not in text and "xsd:date" in text
+    assert maps == before
+
+
+def test_publishing_is_for_virtuoso_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = server.Session()
+    session.db = type("Db", (), {"dbms_name": "PostgreSQL"})()
+    monkeypatch.setattr(server, "SESSION", session)
+    for call in (server.api_views_plan, server.api_views_publish, server.api_views_remove):
+        with pytest.raises(server.ApiError, match="feature of Virtuoso"):
+            call({"base": BASE})
