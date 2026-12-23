@@ -79,6 +79,47 @@ def test_a_redirect_cannot_leave_the_web() -> None:
         ontologies._HttpOnly().redirect_request(None, None, 302, "", {}, "ftp://voc.example/x")
 
 
+LISTED = b'{"foaf": "http://xmlns.com/foaf/0.1/", "schema": "http://schema.org/", "sdo": "http://schema.org/", "org": "http://www.w3.org/ns/org#", "bad": "javascript:x", "worse": "http://x/ y"}'
+
+
+def prefixes(listed: bytes = LISTED) -> tuple[ontologies.Prefixes, list[str]]:
+    asked: list[str] = []
+    return ontologies.Prefixes(lambda url: asked.append(url) or (listed, "application/json", url)), asked
+
+
+@pytest.mark.parametrize(("text", "iri"), [("foaf", "http://xmlns.com/foaf/0.1/"), (" FOAF: ", "http://xmlns.com/foaf/0.1/"), ("schema:Order", "http://schema.org/")])
+def test_a_prefix_stands_for_its_iri(text: str, iri: str) -> None:
+    known, asked = prefixes()
+    assert known.resolve(text) == known.resolve(text) == iri
+    assert asked == [ontologies.Prefixes.SOURCE]  # once, and without what was typed
+
+
+def test_an_iri_needs_no_prefix_list() -> None:
+    known, asked = prefixes()
+    assert known.resolve("http://voc.example/ns#") == "http://voc.example/ns#" and known.of("http://schema.org/") == "" and asked == []
+
+
+def test_an_unknown_prefix_is_refused_with_what_is_near_it() -> None:
+    with pytest.raises(ontologies.OntologyError, match="no prefix called foef. Near it: foaf"):
+        prefixes()[0].resolve("foef")
+
+
+def test_prefixes_are_found_by_name_and_by_iri() -> None:
+    known, _ = prefixes()
+    assert [m["prefix"] for m in known.search("o")][0] == "org"
+    assert [m["prefix"] for m in known.search("schema.org")] == ["schema", "sdo"]
+    assert [m["prefix"] for m in known.search("http://xmlns.com/foaf/0.1/Person")] == ["foaf"]
+    assert known.of("http://schema.org") == "schema" and known.search("bad") == [] == known.search(" ")
+
+
+def test_an_unreachable_list_is_reported_and_not_asked_for_again_at_once() -> None:
+    known, asked = prefixes(b"<html>")
+    for _ in range(2):
+        with pytest.raises(ontologies.OntologyError, match="Give the ontology's IRI instead"):
+            known.resolve("foaf")
+    assert len(asked) == 1
+
+
 def test_suggestions_match_names_and_kinds(maps, voc) -> None:
     assert ontologies.suggest(maps, [voc]) == {
         "Orders": V + "Order", "Orders_order_date": V + "orderDate", "Orders_customers": V + "customer", "Customers_notes": V + "note"}

@@ -6,7 +6,11 @@ those whose names match one of the demo's own terms are suggested. Only what the
 
 from __future__ import annotations
 
+import difflib
+import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -73,10 +77,79 @@ class Ontology:
     title: str
     source: str  # where it was read from, after redirects
     terms: dict[str, Term] = field(default_factory=dict)
+    prefix: str = ""
 
     def summary(self) -> dict[str, Any]:
         classes = sum(t.kind == "class" for t in self.terms.values())
-        return {"iri": self.iri, "title": self.title, "source": self.source, "classes": classes, "properties": len(self.terms) - classes}
+        return {"iri": self.iri, "prefix": self.prefix, "title": self.title, "source": self.source, "classes": classes, "properties": len(self.terms) - classes}
+
+
+# --- prefixes -----------------------------------------------------------------------------------------------
+
+
+class Prefixes:
+    """The names people use for namespaces, from prefix.cc: ``foaf`` for http://xmlns.com/foaf/0.1/, most used first.
+
+    The whole list is fetched once and searched here, so what the user types is not sent anywhere. The site
+    answers over plain http only.
+    """
+
+    SOURCE = "http://prefix.cc/popular/all.file.json"
+    RETRY_S = 60  # after a failure, so that an unreachable site does not delay every look-up
+
+    def __init__(self, read: Callable[[str], tuple[bytes, str, str]] | None = None) -> None:
+        self._read, self._lock = read, threading.Lock()
+        self._known: dict[str, str] = {}
+        self._failed: tuple[float, str] | None = None
+
+    def known(self) -> dict[str, str]:
+        with self._lock:
+            if self._known:
+                return self._known
+            if self._failed and time.monotonic() - self._failed[0] < self.RETRY_S:
+                raise OntologyError(self._failed[1])
+            try:
+                listed = json.loads((self._read or fetch)(self.SOURCE)[0])
+                self._known = {str(p).lower(): iri for p, iri in listed.items()
+                               if isinstance(iri, str) and re.match(r"(?i)https?://[^/?#]+", iri) and not r2rml.BAD_IRI.search(iri)}
+                if not self._known:
+                    raise ValueError("it lists no prefixes")
+            except (OntologyError, ValueError, AttributeError) as exc:
+                self._failed = (time.monotonic(), f"Prefixes cannot be looked up now, as prefix.cc did not give its list ({exc}). Give the ontology's IRI instead.")
+                raise OntologyError(self._failed[1]) from exc
+            return self._known
+
+    def of(self, iri: str) -> str:
+        """The most used prefix of *iri*, if the list has been read and has one."""
+        return next((p for p, known in self._known.items() if known.rstrip("/#") == iri.rstrip("/#")), "")
+
+    def resolve(self, text: str) -> str:
+        """The IRI that *text* means: itself if it is one, else that of a prefix, given as ``foaf``, ``foaf:`` or ``foaf:Person``."""
+        text = text.strip()
+        name = re.fullmatch(r"([A-Za-z][A-Za-z0-9_.-]*)(:(?!//).*)?", text)
+        if not name:
+            return text
+        known, prefix = self.known(), name[1].lower()
+        if prefix not in known:
+            near = difflib.get_close_matches(prefix, known, 3, 0.75)
+            raise OntologyError(f"prefix.cc has no prefix called {name[1]}." + (f" Near it: {', '.join(near)}." if near else "") + " You can also give the ontology's IRI.")
+        return known[prefix]
+
+    def search(self, text: str, limit: int = 12) -> list[dict[str, str]]:
+        """Prefixes and IRIs that match *text*, the likeliest first."""
+        text = text.strip().lower()
+        if not text:
+            return []
+        bare = text.split(":", 1)[0] if "://" not in text else text
+        def rank(prefix: str, iri: str) -> int | None:
+            iri = iri.lower()
+            if prefix == bare or iri.rstrip("/#") == text.rstrip("/#"):
+                return 0
+            if prefix.startswith(bare) or iri.startswith(text):
+                return 1
+            return 2 if text in iri or "://" in text and text.startswith(iri) else None
+        found = [(r, n, p, iri) for n, (p, iri) in enumerate(self.known().items()) if (r := rank(p, iri)) is not None]
+        return [{"prefix": p, "iri": iri} for _, _, p, iri in sorted(found)[:limit]]
 
 
 # --- reading one ------------------------------------------------------------------------------------------

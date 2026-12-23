@@ -100,6 +100,9 @@
   .scroll { overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; }
   .stage { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .stage:last-child { border-bottom: 0; }
+  #workBar button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); } #workBar button { padding: 4px 10px; font-size: 13px; }
+  #prefixMatches { display: flex; flex-direction: column; align-items: stretch; gap: 0; max-height: 230px; overflow: auto; margin-top: 6px; }
+  #prefixMatches button { border: 0; background: none; text-align: left; padding: 4px 8px; border-radius: 6px; overflow-wrap: anywhere; } #prefixMatches button:hover { background: var(--chip); }
   #viewsResult .stage b { flex: 0 0 32%; }
   #dmBar { flex-shrink: 1; min-width: 0; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
@@ -121,6 +124,9 @@
   .objects { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
   .obj { display: block; width: 100%; border: 0; background: none; padding: 5px 8px; border-radius: 6px; text-align: left; overflow-wrap: anywhere; }
   .obj:hover { background: var(--chip); }
+  .objRow { display: flex; align-items: center; gap: 2px; } .objRow input { flex: none; margin: 0 2px 0 6px; } .objRow .obj { flex: 1; min-width: 0; }
+  #pickBar { margin: 0 0 8px; } #pickBar button { padding: 4px 9px; font-size: 12.5px; }
+  .keyCols { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0; max-height: 180px; overflow: auto; }
   .obj[aria-pressed=true] { background: var(--chip); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
   .objNote { color: var(--muted); font-size: 12px; padding: 6px 8px; } .objNote.err { color: var(--bad); }
   #kinds { display: flex; margin: 10px 0 8px; } #kinds button { flex: 1; padding: 7px 6px; font-size: 13px; }
@@ -216,6 +222,7 @@
         <button type="button" data-kind="views" aria-selected="false">Views</button>
         <button type="button" data-kind="procedures" aria-selected="false">Procedures</button>
       </div>
+      <div id="pickBar" hidden></div>
       <div class="objects" id="objects" aria-live="polite"></div>
     </div>
   </section>
@@ -230,11 +237,13 @@
 
     <div id="emptyState" class="card empty">Choose a data source and press <b>Connect</b>.</div>
 
+    <div id="workBar" class="card" hidden></div>
     <div id="p-browse" hidden>
       <div class="card" id="tableDetail"></div>
     </div>
 
     <div id="p-scope" class="card" hidden></div>
+    <div id="selCard" class="card" hidden><div id="selBody"></div><div class="row" id="nextStage" style="margin-top:12px"></div></div>
 
     <div id="p-sql" hidden>
       <div class="card">
@@ -344,14 +353,13 @@
 
       <div class="card" id="reuseCard" hidden>
         <h2>Cross-reference with shared ontologies</h2>
-        <p class="hint">Add an ontology by its IRI, then say how your classes and properties, which come from the SQL tables, relate to its own. Your terms stay
+        <p class="hint">Add an ontology by its prefix or IRI, then say how your classes and properties, which come from the SQL tables, relate to its own. Your terms stay
           as they are; the cross-references are a mapping between the two ontologies.</p>
-        <label for="reuseIri">Ontology IRI</label>
-        <div class="row"><input class="grow" type="url" id="reuseIri" list="knownOntologies" autocomplete="off" spellcheck="false" placeholder="http://schema.org/">
+        <label for="reuseIri">Ontology prefix or IRI</label>
+        <div class="row"><input class="grow" type="text" id="reuseIri" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="foaf or http://xmlns.com/foaf/0.1/" aria-describedby="prefixHint">
           <button type="button" id="reuseAdd">Add</button></div>
-        <datalist id="knownOntologies"><option value="http://schema.org/">Schema.org</option><option value="http://xmlns.com/foaf/0.1/">FOAF</option>
-          <option value="http://www.w3.org/ns/org#">W3C Organization Ontology</option><option value="http://purl.org/goodrelations/v1#">GoodRelations</option>
-          <option value="http://www.w3.org/2006/vcard/ns#">vCard</option></datalist>
+        <div class="hint" id="prefixHint">Prefixes are those of <a href="http://prefix.cc/" target="_blank" rel="noopener noreferrer">prefix.cc</a>. The demo fetches its list once and searches it here.</div>
+        <div id="prefixMatches" role="group" aria-label="Matching prefixes" aria-live="polite"></div>
         <div id="reuseStatus" role="status" aria-live="polite"></div>
         <div id="reuseList"></div>
         <div id="reuseTerms"></div>
@@ -469,7 +477,7 @@ async function connect() {
   busy($("connStatus"), "Connecting…");
   try {
     const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
-    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
+    Object.assign(S, { nav: { ...info, picks: {} }, connected: null, tables: [], selected: null, work: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
     $("connBox").open = false; $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
     if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
@@ -538,10 +546,136 @@ function renderObjects() {
   // With % chosen above, the name alone does not say which one it is.
   const label = (o) => [catalogNow() === ANY ? o.catalog : "", schemaNow() === ANY ? o.schema : "", o.name].filter(Boolean).join(".");
   const same = (o) => S.selected && S.selected.kind === S.kind && ["catalog", "schema", "name"].every((k) => S.selected[k] === o[k]);
-  fill($("objects"), hits.slice(0, OBJECT_CAP).map((o) => el("button", { type: "button", class: "obj", "aria-pressed": same(o) ? "true" : "false", onclick: () => selectObject({ ...o, kind: S.kind }) }, label(o))),
+  const picks = S.kind === "procedures" ? null : picksNow();
+  drawPickBar(picks, hits);
+  fill($("objects"), hits.slice(0, OBJECT_CAP).map((o) => {
+    const open = el("button", { type: "button", class: "obj", "aria-pressed": same(o) ? "true" : "false", onclick: () => selectObject({ ...o, kind: S.kind }) }, label(o));
+    if (!picks) return open;
+    const tick = el("input", { type: "checkbox", "aria-label": "Use " + o.name + " in the ontology", onchange: () => { if (tick.checked) picks.tables.set(pickId(o), { schema: o.schema, name: o.name }); else picks.tables.delete(pickId(o)); drawPickBar(picks, hits); picksChanged(); } });
+    tick.checked = picks.tables.has(pickId(o));
+    return el("div", { class: "objRow" }, tick, open);
+  }),
     hits.length > OBJECT_CAP ? el("div", { class: "objNote" }, `${(hits.length - OBJECT_CAP).toLocaleString()} more. Narrow the Object box.`) : null,
     hits.length ? null : el("div", { class: "objNote" }, all.length ? `None of the ${all.length.toLocaleString()} ${S.kind} match.` : `No ${S.kind} here.`),
     S.kind !== "procedures" && loaded.hidden ? el("div", { class: "objNote" }, `${loaded.hidden.toLocaleString()} system objects and synonyms not shown.`) : null);
+}
+
+// ---- which tables and views go in ----------------------------------------------------
+// Kept for each catalog and schema, so looking elsewhere and coming back does not lose them.
+const pickId = (o) => JSON.stringify([o.schema || "", o.name]);
+function picksNow() {
+  const key = scopeKey(); if (!key || !S.nav.selectable) return null;
+  return S.nav.picks[key] ||= { tables: new Map(), keys: new Map() };
+}
+const pickSig = () => { const p = picksNow(); return p ? JSON.stringify([[...p.tables.keys()].sort(), [...p.keys.values()]]) : ""; };
+function drawPickBar(picks, hits) {
+  const bar = $("pickBar"); bar.hidden = !picks || !hits.length && !picks.tables.size; if (bar.hidden) return;
+  const n = picks.tables.size, act = (change) => () => { change(); renderObjects(); picksChanged(); };
+  fill(bar, el("div", { class: "row" },
+    el("button", { type: "button", disabled: hits.every((o) => picks.tables.has(pickId(o))), onclick: act(() => hits.forEach((o) => picks.tables.set(pickId(o), { schema: o.schema, name: o.name }))) }, "Tick all listed"),
+    el("button", { type: "button", disabled: !n, onclick: act(() => picks.tables.clear()) }, "Clear ticks")),
+    el("div", { class: "hint", role: "status" }, n ? `${n} ticked. Only these go into the ontology.` : "Tick the tables and views to use. With none ticked, all are used."),
+    el("div", { class: "hint", id: "nextLabel", style: "margin-top:10px" }, n ? `Next, with the ${n} ticked:` : "Next, with all of them:"),
+    el("div", { class: "row", role: "group", "aria-labelledby": "nextLabel", style: "margin-top:4px" },
+      n ? [["Object", "browse"], ["SQL", "sql"], ["Object and SQL", "both"]].map(([label, tab]) => el("button", { type: "button", onclick: () => startWork(tab) }, label)) : null,
+      el("button", { type: "button", onclick: () => showTab("ingest") }, "Ingest preview"),
+      el("button", { type: "button", class: "primary", id: "toOnto", onclick: () => { showTab("onto"); $("selCard").scrollIntoView({ block: "nearest" }); } }, "Draft ontology")));
+}
+// What comes after the stage on show, as a button under "What goes in".
+function drawNext() {
+  if (!S.sel) return fill($("nextStage"));
+  const rdf = !$("ontoOwl").hidden, go = (label, act) => fill($("nextStage"), el("button", { type: "button", class: "primary", onclick: act }, label));
+  if (S.tab === "ingest") return go("Next: draft ontology", () => { showTab("onto"); scrollTo(0, 0); });
+  if (!rdf) return go("Next: RDF ontology and mapping", () => { $("k-owl").click(); $("p-onto").scrollIntoView(); });
+  const cards = [["reuseCard", "Next: cross-reference with shared ontologies"], ["viewsCard", "Publish as Linked Data"]].filter(([id]) => !$(id).hidden);
+  fill($("nextStage"), ...cards.map(([id, label], i) => el("button", { type: "button", class: i ? "" : "primary", onclick: () => $(id).scrollIntoView() }, label)));
+}
+// The ticked items, taken to the Object and SQL panes: one at a time, or joined by their foreign keys.
+function tickedItems() {
+  const l = S.lists[scopeNow() + "tables"] || {}, all = [...(l.tables || []).map((o) => ({ ...o, kind: "tables" })), ...(l.views || []).map((o) => ({ ...o, kind: "views" }))], picks = picksNow();
+  return picks ? all.filter((o) => picks.tables.has(pickId(o))) : [];
+}
+async function loadJoin(work) {
+  if (work.items.length < 2) return;
+  try { work.join = await api("/api/join", { catalog: catalogNow(), tables: work.items.map(({ schema, name }) => ({ schema, name })) }); } catch (e) { work.join = { joins: [], error: e.message }; }
+}
+async function startWork(tab) {
+  const work = S.work = { items: tickedItems(), at: null, join: null }; if (!work.items.length) return;
+  showTab(tab); fill($("workBar"), el("div", { class: "hint" }, el("span", { class: "spin" }), "Looking for links between them…"));
+  await loadJoin(work); if (S.work !== work) return;
+  // Side by side, the query is for the object shown; alone, the joined one says more.
+  if (tab === "sql" && work.join && work.join.joins.length) { workOn(0); selectObject(work.items[0], true, false); } else workOn(work.items[0]);
+}
+function putSql(sql) {
+  const typed = $("sql").value.trim(); if (S.sqlDirty && typed) remember($("sql").value);   // kept below the box
+  $("sql").value = S.sampleSql = sql; S.sqlDirty = false; $("results").replaceChildren(); setStatus($("queryStatus"), "");
+}
+function workOn(which) {
+  const work = S.work; work.at = which; drawWork();
+  if (typeof which === "number") { if (S.tab === "browse") showTab("sql"); putSql(work.join.joins[which].sql); }
+  else { if (S.sqlDirty) putSql(""); selectObject(which, true); }
+}
+function drawWork() {
+  const { items, at, join } = S.work, chip = (label, which, title) => el("button", { type: "button", "aria-pressed": at === which ? "true" : "false", title, onclick: () => workOn(which) }, label);
+  fill($("workBar"), el("div", { class: "sub", id: "workLabel" }, `${items.length} ticked`),
+    el("div", { class: "row", role: "group", "aria-labelledby": "workLabel", style: "margin-top:6px;max-height:140px;overflow:auto" },
+      ...(join ? join.joins : []).map((j, i) => chip(j.tables.length > 3 ? `${j.tables[0]} joined with ${j.tables.length - 1} others` : j.tables.join(" + "), i, "One query over " + j.tables.join(", "))), ...items.map((o) => chip(o.name, o, [o.catalog, o.schema, o.name].filter(Boolean).join(".")))),
+    items.length < 2 || !join ? null : el("div", { class: "hint", style: "margin-top:6px" }, join.error ? "Links could not be looked up: " + join.error
+      : (!join.joins.length ? "No foreign keys link these, so there is no joined query." : join.alone.length ? "In no joined query, as no foreign key links them: " + join.alone.join(", ") + "." : "The joined queries follow their foreign keys.")
+        + (join.notLookedAt ? ` Links were looked up for the first ${items.length - join.notLookedAt} only.` : "")));
+}
+async function refreshWork() {
+  const work = { items: tickedItems(), at: S.work.at, join: null }; if (!work.items.length) { S.work = null; $("workBar").hidden = true; return; }
+  S.work = work; await loadJoin(work); if (S.work !== work) return;
+  if (typeof work.at === "number") { work.at = work.join && work.join.joins.length ? 0 : null; if (work.at === 0 && !S.sqlDirty) putSql(work.join.joins[0].sql); }
+  else work.at = work.items.find((o) => work.at && pickId(o) === pickId(work.at)) || null;
+  // What was on show is no longer ticked: go on to the first that is. A query being written stays.
+  if (work.at === null) { work.at = work.items[0]; if (S.tab !== "ingest" && S.tab !== "onto") selectObject(work.items[0], true); }
+  drawWork();
+}
+let pickTimer = 0;
+function picksChanged() { clearTimeout(pickTimer); if (S.work) pickTimer = setTimeout(async () => { await refreshWork(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab); }, 600); else if (S.tab === "ingest" || S.tab === "onto") pickTimer = setTimeout(() => showTab(S.tab), 600); }
+async function applyPicks() {
+  if (S.picking) return;   // showTab runs again when it finishes, for whatever is ticked by then
+  S.picking = true; const nav = S.nav, picks = picksNow(), sig = pickSig(), scope = S.extracted;
+  fill($("p-scope"), el("div", { class: "hint" }, el("span", { class: "spin" }), "Applying your selection…"));
+  try {
+    const r = await api("/api/select", { tables: [...picks.tables.values()], keys: [...picks.keys.values()] });
+    if (nav === S.nav && scope === S.extracted) {
+      Object.assign(S, { sel: r, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null }); S.connected.counts = r.counts; renderTiles();
+      drawSelection(picks);
+    }
+  } catch (e) { S.sel = null; fill($("selBody"), el("h2", {}, "What goes in"), el("div", { class: "status err" }, e.message)); }
+  finally { S.picking = false; S.pickedSig = sig; }
+  if (nav === S.nav && (S.tab === "ingest" || S.tab === "onto")) showTab(S.tab);
+}
+function drawSelection(picks) {
+  const r = S.sel, named = r.picked.map((t) => t.name), short = named.length > 12 ? [...named.slice(0, 12), `and ${named.length - 12} more`] : named;
+  const again = () => { renderObjects(); showTab(S.tab); };
+  // The list on the left may name a source's schema differently from ingestion.
+  const listed = (t) => { const l = S.lists[S.extracted + "tables"] || {}, all = [...(l.tables || []), ...(l.views || [])]; return all.find((o) => pickId(o) === pickId(t)) || all.find((o) => o.name === t.name) || t; };
+  const keyRow = (k) => {
+    const id = pickId(k), boxes = k.columns.map((c) => { const box = el("input", { type: "checkbox", value: c.name }); box.checked = k.key.includes(c.name); return [box, el("label", { class: "inline", title: c.type }, box, " " + c.name)]; });
+    const state = k.check && { unique: "ok", nulls: "warn", unknown: "warn", duplicates: "bad", error: "bad" }[k.check.status];
+    return el("details", { open: !!(k.check && state !== "ok") }, el("summary", {}, k.name, " ", el("span", { class: "sub" }, k.view ? "view" : "table"), " ",
+      k.check ? el("span", { class: "badge " + state }, state === "bad" ? "key not usable" : "by " + k.key.join(", ")) : el("span", { class: "badge warn" }, "no key yet")),
+      k.check ? el("div", { class: "hint" }, k.check.detail) : null,
+      el("div", { class: "keyCols", role: "group", "aria-label": "Columns that identify a row of " + k.name }, ...boxes.map((b) => b[1])),
+      el("div", { class: "row" }, el("button", { type: "button", onclick: () => {
+        const columns = boxes.filter((b) => b[0].checked).map((b) => b[0].value);
+        if (columns.length) picks.keys.set(id, { schema: k.schema, name: k.name, columns }); else picks.keys.delete(id);
+        again(); } }, "Identify rows by these")));
+  };
+  const waiting = r.keyless.filter((k) => !k.check || ["duplicates", "error"].includes(k.check.status)).length;
+  fill($("selBody"), el("h2", {}, "What goes in"),
+    el("p", { style: "margin:0" }, r.all ? `All ${r.of} tables and views that were read. Tick some in the list of objects to use only those.` : `${named.length} of ${r.of} tables and views: ${short.join(", ")}.`),
+    r.dropped.length ? el("div", { class: "status" }, `Cross-references dropped, as their terms are gone: ${r.dropped.join(", ")}.`) : null,
+    r.leftOut.length ? el("div", { class: "note derived", style: "margin-top:12px" }, el("b", {}, "Links are missing. "), "Tables you chose refer to these, which you did not:",
+      el("ul", {}, ...r.leftOut.map((t) => el("li", {}, t.name, el("span", { class: "sub" }, " from " + t.by.join(", "))))),
+      el("div", { class: "row", style: "margin-top:8px" }, el("button", { type: "button", onclick: () => { r.leftOut.forEach((t) => { const o = listed(t); picks.tables.set(pickId(o), { schema: o.schema, name: o.name }); }); again(); } }, "Add them"))) : null,
+    r.keyless.length ? el("details", { open: !r.all || r.keyless.some((k) => k.check) }, el("summary", {}, `No primary key: ${r.keyless.length}`, waiting ? el("span", { class: "sub" }, ` · ${waiting} not in the mapping`) : null),
+      el("div", { class: "hint" }, "Rows need something to name them by. Choose the columns that together are different in every row. The demo checks that they are."),
+      ...r.keyless.map(keyRow)) : null);
 }
 
 // ---- the ingest preview and ontology read the catalog and schema chosen --------------
@@ -556,7 +690,7 @@ async function readScope() {
   try {
     const info = await api("/api/connect", { fromLookup: true, catalog: catalogNow(), schemas, schemasNamed: schemas.length > 0 });
     const t = await api("/api/tables", {});
-    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null, base: "" }); renderTiles(); }
+    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null, base: "", sel: null, pickedSig: null }); renderTiles(); }
   } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
   finally { S.reading = false; }
   if (failed && nav === S.nav && key === scopeKey()) return fill(box, el("div", { class: "status err" }, failed), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
@@ -576,8 +710,9 @@ function partTable(part, none) {
   return el("div", { class: "scroll", style: "max-height:60vh" }, el("table", {}, el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", {}, h)))),
     el("tbody", {}, ...part.rows.map((r) => el("tr", {}, ...heads.map((h) => el("td", { class: h === "Column" || h === "Parameter" ? "mono" : "" }, r[h] === null ? "" : String(r[h]))))))));
 }
-async function selectObject(o) {
-  S.selected = o; showTab("browse"); renderObjects();
+async function selectObject(o, fromWork = false, fillSql = true) {
+  if (!fromWork) S.work = null;
+  S.selected = o; showTab(S.tab === "both" || fromWork ? S.tab : "browse"); renderObjects();
   const box = $("tableDetail"), body = { catalog: o.catalog, schema: o.schema, name: o.name }, current = () => S.selected === o;
   fill(box, el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
   const kind = { tables: "table", views: "view", procedures: "procedure" }[o.kind];
@@ -588,7 +723,7 @@ async function selectObject(o) {
         el("h2", { style: "margin-top:14px" }, "Parameters"), partTable(d.parameters, "The driver reports no parameters."));
     }
     const d = await api("/api/object", body); if (!current()) return;
-    if (!S.sqlDirty) $("sql").value = d.sampleSql; S.sampleSql = d.sampleSql;
+    if (fillSql) { if (!S.sqlDirty) $("sql").value = d.sampleSql; S.sampleSql = d.sampleSql; }
     const out = el("div", { style: "margin-top:10px" }), parts = [["Structure", () => partTable(d.structure, "The driver reports no columns.")],
       ["Primary key", () => partTable(d.primaryKeys, "No primary key reported.")],
       ["Foreign keys", () => [partTable(d.foreignKeys, "No foreign keys reported."), el("h2", { style: "margin:14px 0 8px" }, "Referenced by"), partTable(d.referencedBy, "Nothing reported.")]],
@@ -612,7 +747,7 @@ async function runSample(d, into) {
 // ---- SQL ----------------------------------------------------------------------
 function resultTable(r) {
   if (!r.columns.length) return el("div", { class: "hint" }, "The statement returned no result set.");
-  return el("div", {}, el("div", { class: "hint" }, `${r.rowCount} row${r.rowCount === 1 ? "" : "s"}${r.truncated ? ` (showing ${r.rows.length})` : ""} in ${r.elapsedMs} ms`),
+  return el("div", {}, el("div", { class: "hint" }, `${r.rowCount} row${r.rowCount === 1 ? "" : "s"}${r.truncated ? ` (showing the first ${r.rows.length})` : ""}${r.elapsedMs === null ? "" : ` in ${r.elapsedMs} ms`}`),
     el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...r.columns.map((c) => el("th", {}, c)))),
       el("tbody", {}, ...r.rows.map((row) => el("tr", {}, ...row.map((v) => el("td", { class: "mono", title: v === null ? "" : String(v) }, v === null ? el("span", { class: "sub" }, "NULL") : clip(v)))))))));
 }
@@ -641,8 +776,8 @@ async function loadIngest() {
     const r = await api("/api/extract", {}); S.extractLoaded = true;
     $("stages").replaceChildren(...r.stages.map((s) => el("div", { class: "stage" },
       el("span", { class: "badge " + (s.status === "done" ? "ok" : "warn") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
-    $("parts").replaceChildren(el("div", { class: "hint" }, `What the first stage hands to ingestion for “${r.databaseName}”, first rows of each part:`),
-      ...Object.entries(r.parts).map(([k, p]) => el("details", {}, el("summary", {}, `${k} (${p.shape[0]} × ${p.shape[1]})`), p.rows.length ? resultTable({ ...p, elapsedMs: 0 }) : el("div", { class: "hint" }, "empty"))));
+    $("parts").replaceChildren(el("div", { class: "hint" }, `What the first stage hands to ingestion for “${r.databaseName}”, part by part:`),
+      ...Object.entries(r.parts).map(([k, p]) => el("details", {}, el("summary", {}, `${k} (${p.shape[0]} × ${p.shape[1]})`), p.rows.length ? resultTable({ ...p, elapsedMs: null }) : el("div", { class: "hint" }, "empty"))));
   } catch (e) { $("stages").replaceChildren(el("div", { class: "status err" }, e.message)); }
 }
 async function loadOnto() {
@@ -704,7 +839,7 @@ async function reuse(body, note) {
 }
 function showReuse() {
   const r = S.reuse;
-  fill($("reuseList"), ...r.ontologies.map((o) => el("div", { class: "stage" }, el("b", {}, o.title), el("code", {}, o.iri),
+  fill($("reuseList"), ...r.ontologies.map((o) => el("div", { class: "stage" }, el("b", {}, o.title), o.prefix ? el("span", { class: "badge" }, o.prefix) : null, el("code", {}, o.iri),
     el("span", { class: "sub" }, `${o.classes} classes · ${o.properties} properties`),
     el("button", { type: "button", "aria-label": "Remove " + o.title, onclick: async () => { const used = Object.keys(r.chosen).length; if (await reuse({ remove: o.iri }) && used) refreshOnto(); } }, "Remove"))));
   $("reuseActions").hidden = $("reuseHow").hidden = !r.ontologies.length;
@@ -810,6 +945,7 @@ function showOntoKind(kind) {
   $("reuseCard").hidden = kind !== "owl" || !S.onto || S.onto.publishable === undefined;
   $("viewsCard").hidden = kind !== "owl" || !S.onto || !S.onto.publishable;
   if (!$("reuseCard").hidden && !S.reuse) reuse({});
+  drawNext();
 }
 const download = (name, text, type) => { const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name }); document.body.append(a); a.click(); a.remove(); };
 const copyButton = (id, get) => $(id).addEventListener("click", async () => { const b = $(id), t = b.textContent; try { await navigator.clipboard.writeText(get()); b.textContent = "Copied"; } catch (_) { b.textContent = "Copy failed"; } setTimeout(() => (b.textContent = t), 1500); });
@@ -817,12 +953,17 @@ const copyButton = (id, get) => $(id).addEventListener("click", async () => { co
 // ---- tabs ------------------------------------------------------------------------
 function showTab(name) {
   S.tab = name;
-  for (const b of document.querySelectorAll(".tab")) b.setAttribute("aria-selected", b.dataset.tab === name ? "true" : "false");
-  const reads = name === "ingest" || name === "onto", ready = !!S.connected && S.extracted === scopeKey();
-  for (const p of ["browse", "sql", "ingest", "onto"]) $("p-" + p).hidden = !(S.nav && p === name && (!reads || ready));
-  $("p-scope").hidden = !(S.nav && reads && !ready);
+  for (const b of document.querySelectorAll(".tab")) b.setAttribute("aria-selected", b.dataset.tab === name || name === "both" && ["browse", "sql"].includes(b.dataset.tab) ? "true" : "false");
+  const reads = name === "ingest" || name === "onto", read = !!S.connected && S.extracted === scopeKey(), picked = !read || !S.nav.selectable || S.pickedSig === pickSig(), ready = read && picked && !(S.nav.selectable && !S.sel);
+  for (const p of ["browse", "sql", "ingest", "onto"]) $("p-" + p).hidden = !(S.nav && (p === name || name === "both" && (p === "browse" || p === "sql")) && (!reads || ready));
+  $("p-scope").hidden = !(S.nav && reads && !(read && picked));
+  $("selCard").hidden = !(S.nav && S.nav.selectable && reads && read && picked);
+  $("workBar").hidden = !(S.nav && S.work && !reads);
+  if (reads) drawNext();
   if (!S.nav || !reads) return;
-  if (!ready) return readScope();
+  if (!read) return readScope();
+  if (!picked) return applyPicks();
+  if (!ready) return;
   if (name === "ingest") loadIngest(); else loadOnto();
 }
 
@@ -885,9 +1026,29 @@ copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs |
 $("downloadTtl").addEventListener("click", () => download({ ontology: "rdf-ontology.ttl", r2rml: byQuery() ? "r2rml-mapping-sql-query.ttl" : "r2rml-mapping.ttl", links: "cross-references.ttl",
   rules: ruleForm() === "macros" ? "inference-rules-macros.rq" : `inference-rules-${ruleForm()}.ttl` }[rdfKind()], S.ttl, rdfKind() === "rules" && ruleForm() === "macros" ? "text/plain" : "text/turtle"));
 $("applyBase").addEventListener("click", applyBase);
-const addOntology = async () => { const iri = $("reuseIri").value.trim(); if (iri && await reuse({ add: iri }, "Reading " + iri + "…")) $("reuseIri").value = ""; };
-$("reuseAdd").addEventListener("click", addOntology);
-$("reuseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") addOntology(); });
+const COMMON = [["schema", "http://schema.org/"], ["foaf", "http://xmlns.com/foaf/0.1/"], ["org", "http://www.w3.org/ns/org#"], ["gr", "http://purl.org/goodrelations/v1#"], ["vcard", "http://www.w3.org/2006/vcard/ns#"]]
+  .map(([prefix, iri]) => ({ prefix, iri }));
+const addOntology = async (what = $("reuseIri").value) => {
+  const text = what.trim(); if (!text) return;
+  if (await reuse({ add: text }, "Reading " + text + "…")) { $("reuseIri").value = ""; drawPrefixes(COMMON); }
+};
+function drawPrefixes(matches, note) {
+  fill($("prefixMatches"), ...matches.map((m) => el("button", { type: "button", onclick: () => { $("reuseIri").value = m.iri; addOntology(m.iri); } }, el("b", {}, m.prefix), " ", el("span", { class: "sub" }, m.iri))),
+    note ? el("div", { class: "hint" }, note) : null);
+}
+let prefixTimer = 0;
+$("reuseIri").addEventListener("input", () => {
+  clearTimeout(prefixTimer); const text = $("reuseIri").value.trim();
+  if (!text) return drawPrefixes(COMMON);
+  prefixTimer = setTimeout(async () => {
+    const current = () => $("reuseIri").value.trim() === text;
+    try { const r = await api("/api/prefixes", { text }); if (current()) drawPrefixes(r.matches, r.matches.length ? "" : /^https?:/i.test(text) ? "prefix.cc does not list this IRI. You can add it all the same." : "Nothing in prefix.cc matches."); }
+    catch (e) { if (current()) drawPrefixes([], e.message); }
+  }, 250);
+});
+drawPrefixes(COMMON);
+$("reuseAdd").addEventListener("click", () => addOntology());
+$("reuseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(prefixTimer); addOntology(); } });
 $("reuseApply").addEventListener("click", () => applyReuse(reuseChoices()));
 $("reuseClear").addEventListener("click", () => applyReuse({}));
 $("viewsPlan").addEventListener("click", planViews);

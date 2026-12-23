@@ -63,6 +63,17 @@ See Setup above for how to start it.
   its structure, keys, sample rows and, for a view, its text where the engine offers it; a
   procedure shows its parameters. Choosing `%` for the schema on a large database such as
   Oracle can time out.
+- **Choosing tables and views.** Tick them in the list of objects; **Tick all listed** takes everything the Object box
+  matches, such as `Order%`. With none ticked, all are used. The choice covers the ingest preview, both ontologies, the
+  mapping and what is published. **What goes in**, above the preview and the ontology, names the tables that chosen ones refer
+  to but you left out, and can add them.
+- **Next.** Takes the ticked items to **Object**, **SQL**, or both together, or on to the ingest preview or the ontology. A
+  bar above the panes switches between the items. Those that foreign keys link also get one joined query for each linked
+  group. It follows links from a table to those it refers to, never back, so no row is repeated by another table's; a second
+  table that refers to the same one is left on its own. Links are looked up for the first 20 items.
+- **Views, and tables without a primary key.** Under **What goes in**, choose the columns that identify a row. The demo asks
+  the source whether they do: columns whose values repeat are refused, and rows with no value there are left out. A check
+  that takes over 10 seconds is given up, and the page says so. A key seen to be unique today is not guaranteed to stay so.
 - **SQL, Ingest preview.** SQL is read-only (checked with sqlglot and a statement guard).
   The ingest preview and the draft ontology read the catalog and schema chosen, through the
   connector's `extract_tabular_db_data`. On Oracle through OpenLink Multi-Tier that times out
@@ -106,7 +117,7 @@ does not load them anywhere by itself; for Virtuoso it can, when asked (see "RDF
 - **What is mapped.** Every table with a primary key: its class, its columns with their datatypes, and its foreign keys as
   joins. Tables whose key includes a foreign key, such as `Order_Details`, which the Ossie converter cannot take, are added
   to the ontology by the same naming rules.
-- **What is not.** Tables and views without a primary key, since nothing names their rows, and columns the ontology has no
+- **What is not.** Tables and views without a primary key, unless you choose the columns that identify their rows, and columns the ontology has no
   property for (long text and binary types). The page lists both.
 - **Foreign keys of several columns.** ODBC results here do not say which columns belong together. Columns that together
   cover the whole primary key of the table they refer to are joined as one key, others one by one.
@@ -122,8 +133,10 @@ needs [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) in the connecto
 
 ## Cross-referencing shared ontologies
 
-Below the RDF Ontology, **Cross-reference with shared ontologies** takes an ontology's IRI, such as `http://schema.org/` or
-`http://xmlns.com/foaf/0.1/`. The demo server reads it (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
+Below the RDF Ontology, **Cross-reference with shared ontologies** takes an ontology's prefix, such as `foaf`, or its IRI,
+such as `http://xmlns.com/foaf/0.1/`. Matches from [prefix.cc](http://prefix.cc/) are shown as you type, by prefix or by part of the
+IRI. The demo fetches that site's list once and searches it locally, so what you type is not sent there; an IRI works without
+it. The demo server reads the ontology (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
 classes and properties, and suggests the ones named like your own. Nothing is used until you press **Use these
 cross-references**. **Cross-references**, beside the ontology and the mapping, then shows the result as RDF.
 
@@ -202,7 +215,7 @@ use the shared term itself, in other graphs, are not found.
 
 **Tested** on Virtuoso 08.03.3335 with its `Demo` database, using Schema.org and FOAF terms: all 14 tables gave one entity
 per row, queries that use only the shared terms returned live rows, by the mapping and by each kind of rule within the limits above, and publishing, removing and publishing again left other
-RDF Views and permissions as they were. Tables without a primary key are left out, as they are in the mapping.
+RDF Views and permissions as they were. Two of its views, by columns chosen for each, also gave one entity per row.
 
 ## License
 

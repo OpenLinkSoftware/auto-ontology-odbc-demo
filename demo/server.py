@@ -59,6 +59,7 @@ import linkeddata  # noqa: E402
 import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import rules  # noqa: E402
+import selection  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
     convert_auto_ontology_to_ossie_ontology,
@@ -263,7 +264,11 @@ class Session:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.db: Any = None
-        self.data: dict[str, Any] = {}
+        self.full: dict[str, Any] = {}  # all that ingestion read
+        self.data: dict[str, Any] = {}  # the tables chosen from it, which is what everything else works on
+        self.picked: set[selection.Name] = set()  # empty means all
+        self.keys: dict[selection.Name, list[str]] = {}  # chosen for tables and views that declare none
+        self.key_checks: dict[Any, dict[str, str]] = {}
         self.meta: dict[str, Any] = {}
         self.extract_seconds = 0.0
         self.form: dict[str, Any] = {}  # how it was opened, for the publisher's own connection
@@ -275,7 +280,8 @@ class Session:
                 self.db.close()
             except Exception:  # noqa: BLE001
                 pass
-        self.db, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}
+        self.db, self.full, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}, {}
+        self.picked, self.keys, self.key_checks = set(), {}, {}
 
 
 SESSION = Session()
@@ -489,7 +495,7 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
         if home and home not in names:
             names.insert(0, home)
         NAV.form, NAV.home, NAV.default, NAV.dbs = dict(form), home, "" if catalog else home, {home: db}
-        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home,
+        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "selectable": True, "home": home,
                 "user": _name(db._getinfo(47))}  # SQL_USER_NAME
 
 
@@ -592,6 +598,71 @@ def api_object(body: dict[str, Any]) -> dict[str, Any]:
                 "primaryKeys": _part(primary), "foreignKeys": _part(outgoing), "referencedBy": _part(incoming)}
 
 
+JOIN_CAP = 20  # tables; each costs a catalog call
+
+
+def api_join(body: dict[str, Any]) -> dict[str, Any]:
+    """A query for each group of the chosen tables that foreign keys link, and the names of those with no link."""
+    chosen = [(t.get("schema") or "", t["name"]) for t in body.get("tables") or []]
+    wanted = chosen[:JOIN_CAP]
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        edges: list[tuple[tuple[str, str], tuple[str, str], list[tuple[str, str]]]] = []  # child, parent, (child, parent) columns
+        for schema, name in wanted:
+            catalog = {"foreignCatalog": db._catalog} if db._catalog else {}
+            try:
+                rows = db._catalog_rows("foreignKeys", foreignTable=name, foreignSchema=schema or None, **catalog)
+            except pyodbc.Error:
+                continue  # a driver without foreign keys, or an object that has none: nothing to join on
+            keys: list[tuple[Any, list[tuple[str, str]]]] = []
+            for r in rows:
+                parent, label = (_name(r[1]), _name(r[2])), (_name(r[1]), _name(r[2]), _cell(r, 11))
+                if parent not in wanted or parent == (schema, name) or not db._in_scope(r[0]):
+                    continue
+                if not keys or keys[-1][0] != label or _cell(r, 8) == 1:
+                    keys.append((label, []))
+                keys[-1][1].append((_name(r[7]), _name(r[3])))
+            edges += [((schema, name), label[:2], pairs) for label, pairs in keys]
+
+        def reach(start: tuple[str, str], free: list[tuple[str, str]]) -> list[tuple[tuple[str, str], list[str]]]:
+            """*start* and the tables it refers to, directly or through others, each with its join condition.
+
+            Never the other way, to tables that refer to one here: two of those would multiply each other's rows.
+            """
+            joined = {start: []}
+            while True:
+                step = next(((c, p, on) for c, p, on in edges if c in joined and p in free and p not in joined), None)
+                if step is None:
+                    return list(joined.items())
+                child, parent, pairs = step
+                q = db._quote_name
+                joined[parent] = [f"{q(alias[child])}.{q(a)} = {q(alias[parent])}.{q(b)}" for a, b in pairs]
+
+        alias: dict[tuple[str, str], str] = {}
+        for table in wanted:
+            alias[table] = table[1] if table[1] not in alias.values() else f"{table[1]}_{len(alias) + 1}"
+        def query(group: list[tuple[tuple[str, str], list[str]]]) -> str:
+            q, columns = db._quote_name, {}
+            for (schema, name), _ in group:
+                columns[(schema, name)] = [_name(r[3]) for r in _listed(db, "columns", schema or None, ("catalog",), table=name) if _name(r[2]) == name]
+            seen = [c.casefold() for names in columns.values() for c in names]
+            # A name that several tables have is given its table's, so that the headings tell them apart.
+            lines = [", ".join(f"{q(alias[t])}.{q(c)}" + (f" AS {q(alias[t] + '_' + c)}" if seen.count(c.casefold()) > 1 else "") for c in names) or f"{q(alias[t])}.*"
+                     for t, names in columns.items()]
+            named = [f"{db.qualify(t[0] or None, t[1])} {q(alias[t])}" for t, _ in group]
+            source = named[0] + "".join(f"\n  LEFT JOIN {n} ON {' AND '.join(on)}" for n, (_, on) in zip(named[1:], group[1:]))
+            return limited_select(db.dialect, "\n" + source, 10, "\n  " + ",\n  ".join(lines)).replace(" FROM \n", "\nFROM ")
+
+        free, joins = list(wanted), []
+        while True:
+            best = max((reach(t, free) for t in free), key=len, default=[])
+            if len(best) < 2:
+                break
+            joins.append({"sql": _driver_call(lambda: query(best)), "tables": [t[1] for t, _ in best]})
+            free = [t for t in free if t not in dict(best)]
+        return {"joins": joins, "alone": [t[1] for t in free], "notLookedAt": len(chosen) - len(wanted)}
+
+
 def api_definition(body: dict[str, Any]) -> dict[str, Any]:
     """A view's text, where the engine has the standard information_schema.views; ODBC has no call for it."""
     quoted = {k: (body.get(k) or "").replace("'", "''") for k in ("schema", "name")}
@@ -649,7 +720,7 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             db.close()
             raise ApiError(_pyodbc_message(exc) if isinstance(exc, pyodbc.Error) else str(exc), 400, type(exc).__name__) from exc
-        SESSION.db, SESSION.data, SESSION.extract_seconds = db, data, elapsed
+        SESSION.db, SESSION.full, SESSION.data, SESSION.extract_seconds = db, data, data, elapsed
         SESSION.form = dict(form)
         tables = data["tables"]
         SESSION.meta = {"url": url, "catalog": catalog, "schemas": schemas, "available": available}
@@ -662,22 +733,76 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
             "schemasAvailable": available,
             "schemasSelected": schemas,
             "textCastType": db.text_cast_type,
-            "counts": {
-                "tables": int((tables["table_type"] == "base table").sum()) if len(tables) else 0,
-                "views": int((tables["table_type"] != "base table").sum()) if len(tables) else 0,
-                "columns": len(data["columns"]),
-                "pks": len(data["pks"]),
-                "fks": len(data["fks"]),
-            },
+            "counts": _counts(data),
             "extractSeconds": round(elapsed, 2),
             "sampleSql": suggested_sql(db, tables),
         }
+
+
+def _counts(data: dict[str, Any]) -> dict[str, int]:
+    tables = data["tables"]
+    base = int((tables["table_type"] == "base table").sum()) if len(tables) else 0
+    return {"tables": base, "views": len(tables) - base, "columns": len(data["columns"]), "pks": len(data["pks"]), "fks": len(data["fks"])}
 
 
 def _need_session() -> Session:
     if SESSION.db is None:
         raise ApiError("Connect first.", 409, "NotConnected")
     return SESSION
+
+
+KEY_CHECK_S = 10
+
+
+def _check_key(s: Session, table: selection.Name, key: list[str]) -> dict[str, str]:
+    """Whether *key* tells the rows of *table* apart, asked of the rows themselves."""
+    q = s.db._quote.strip()
+    names = [q + c.replace(q, q * 2) + q if q else c for c in key]
+    listed, of = ", ".join(names), s.db.qualify(table[0] or None, table[1])
+    try:
+        twice = f"{of} WHERE {' AND '.join(f'{n} IS NOT NULL' for n in names)} GROUP BY {listed} HAVING COUNT(*) > 1"
+        if len(s.db.execute(limited_select(s.db.dialect, twice, 1, listed), timeout_s=KEY_CHECK_S)):
+            return {"status": "duplicates", "detail": "Some rows have the same values here, so they would become one thing. Add a column that tells them apart."}
+        empty = f"{of} WHERE {' OR '.join(f'{n} IS NULL' for n in names)}"
+        if len(s.db.execute(limited_select(s.db.dialect, empty, 1, listed), timeout_s=KEY_CHECK_S)):
+            return {"status": "nulls", "detail": "Unique, but some rows have no value here. Those rows are left out."}
+    except StatementTimeout:
+        return {"status": "unknown", "detail": f"Not checked: it took more than {KEY_CHECK_S} seconds. Rows with the same values here become one thing."}
+    except pyodbc.Error as exc:
+        return {"status": "error", "detail": "These columns cannot identify rows: " + _pyodbc_message(exc)}
+    return {"status": "unique", "detail": "Different in every row."}
+
+
+def api_select(body: dict[str, Any]) -> dict[str, Any]:
+    """The selection. With ``tables`` ([] for all) and ``keys``, after making it what they say."""
+    s = _need_session()
+    dropped: list[str] = []
+    if "tables" in body:
+        try:
+            picked = {selection.find(s.full, t.get("schema") or "", t["name"]) for t in body["tables"]}
+            keys = {selection.find(s.full, k.get("schema") or "", k["name"]): list(dict.fromkeys(k["columns"])) for k in body.get("keys") or [] if k.get("columns")}
+            for table, key in keys.items():
+                selection.check_key(s.full, table, key)
+        except selection.SelectionError as exc:
+            raise ApiError(str(exc), 400, "SelectionError") from exc
+        for table, key in keys.items():
+            if (table, *key) not in s.key_checks:
+                s.key_checks[(table, *key)] = _check_key(s, table, key)
+        good = {t: k for t, k in keys.items() if s.key_checks[(t, *k)]["status"] not in ("duplicates", "error")}
+        s.picked, s.keys = picked, keys
+        s.data = selection.apply(s.full, picked, good)
+        links = s.cache.get("links") or []
+        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer")}
+        if links:
+            still = {t["term"] for t in ontologies.targets(_maps(s))}
+            s.cache["links"] = [x for x in links if x.own in still]
+            dropped = [x.own for x in links if x.own not in still]
+    return {
+        "all": not s.picked, "of": len(s.full["tables"]), "picked": [{"schema": t[0], "name": t[1]} for t in sorted(s.picked)],
+        "counts": _counts(s.data), "leftOut": selection.left_out(s.full, s.picked), "dropped": dropped,
+        "keyless": [{**k, "key": (key := s.keys.get((k["schema"], k["name"]), [])), "check": s.key_checks.get(((k["schema"], k["name"]), *key))}
+                    for k in selection.keyless(s.full, s.picked)],
+    }
 
 
 def limited_select(dialect: str, qualified: str, n: int, columns: str = "*") -> str:
@@ -819,7 +944,7 @@ def api_extract(_: dict[str, Any]) -> dict[str, Any]:
         frame = s.data.get(key)
         if frame is None:
             continue
-        parts[key] = {"shape": [int(frame.shape[0]), int(frame.shape[1])], **frame_rows(frame, 6)}
+        parts[key] = {"shape": [int(frame.shape[0]), int(frame.shape[1])], **frame_rows(frame, ROW_CAP)}
     return {
         "databaseName": s.data.get("database_name"),
         "seconds": round(s.extract_seconds, 2),
@@ -1362,6 +1487,15 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
 
 # Kept between sources: an ontology does not depend on which database is open.
 ONTOLOGIES: dict[str, ontologies.Ontology] = {}
+PREFIXES = ontologies.Prefixes()
+
+
+def api_prefixes(body: dict[str, Any]) -> dict[str, Any]:
+    """What a prefix, an IRI, or part of either could mean, by prefix.cc."""
+    try:
+        return {"matches": PREFIXES.search(str(body.get("text") or "")[:300])}
+    except ontologies.OntologyError as exc:
+        raise ApiError(str(exc), 400, "OntologyError") from exc
 
 
 def _maps(s: Session) -> list[r2rml.ClassMap]:
@@ -1378,11 +1512,12 @@ def _reuse_state(s: Session) -> dict[str, Any]:
 
 
 def api_reuse(body: dict[str, Any]) -> dict[str, Any]:
-    """What can be reused. With ``add`` or ``remove``, an ontology's IRI, after doing that."""
+    """What can be reused. With ``add``, an ontology's IRI or prefix, or ``remove``, its IRI, after doing that."""
     s = _need_session()
     try:
         if body.get("add"):
-            added = ontologies.load(str(body["add"]))
+            added = ontologies.load(PREFIXES.resolve(str(body["add"])))
+            added.prefix = PREFIXES.of(added.iri)
             ONTOLOGIES[added.iri] = added
     except ontologies.OntologyError as exc:
         raise ApiError(str(exc), 400, "OntologyError") from exc
@@ -1446,7 +1581,7 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
             return {"base": base, "published": True}
         usable = [m for m in _maps(s) if m.key]
         if not usable:
-            raise linkeddata.LinkedDataError("No table here has a primary key, so there are no rows that can be named.")
+            raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
         mapping = r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
         plan = linkeddata.prepare(remote, base=base, ontology_ttl=result["owl"]["turtle"] + "\n" + result.get("links", {}).get("turtle", ""),
                                   mapping_ttl=mapping, classes=[m.term for m in usable], tables=[m.table for m in usable], rules=s.cache["rules"])
@@ -1481,14 +1616,17 @@ ROUTES = {
     "/api/schemas": api_schemas,
     "/api/objects": api_objects,
     "/api/object": api_object,
+    "/api/join": api_join,
     "/api/procedure": api_procedure,
     "/api/definition": api_definition,
     "/api/connect": api_connect,
+    "/api/select": api_select,
     "/api/tables": api_tables,
     "/api/table": api_table,
     "/api/query": api_query,
     "/api/extract": api_extract,
     "/api/ontology": api_ontology,
+    "/api/prefixes": api_prefixes,
     "/api/reuse": api_reuse,
     "/api/reuse/apply": api_reuse_apply,
     "/api/views/plan": api_views_plan,
