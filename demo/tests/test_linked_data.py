@@ -121,8 +121,54 @@ def test_an_unreachable_list_is_reported_and_not_asked_for_again_at_once() -> No
 
 
 def test_suggestions_match_names_and_kinds(maps, voc) -> None:
-    assert ontologies.suggest(maps, [voc]) == {
-        "Orders": V + "Order", "Orders_order_date": V + "orderDate", "Orders_customers": V + "customer", "Customers_notes": V + "note"}
+    suggested, gaps = ontologies.suggest(maps, [voc])
+    assert {own: [s["iri"] for s in several] for own, several in suggested.items()} == {
+        "Orders": [V + "Order"], "Orders_order_date": [V + "orderDate"], "Orders_customers": [V + "customer"], "Customers_notes": [V + "note"]}
+    assert gaps == {}
+
+
+PEOPLE = """@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix s: <http://schema.org/> .
+s:Thing a rdfs:Class . s:Person a rdfs:Class ; rdfs:subClassOf s:Thing . s:Organization a rdfs:Class ; rdfs:subClassOf s:Thing . s:JobPosting a rdfs:Class .
+s:title a rdf:Property ; s:domainIncludes s:JobPosting . s:jobTitle a rdf:Property ; s:domainIncludes s:Person . s:name a rdf:Property ; s:domainIncludes s:Thing .
+s:familyName a rdf:Property ; s:domainIncludes s:Person . s:birthDate a rdf:Property ; s:domainIncludes s:Person .
+s:telephone a rdf:Property ; s:domainIncludes s:Person, s:Organization . s:employee a rdf:Property ; s:domainIncludes s:Organization ."""
+
+
+def table(term: str, *columns: str, links: tuple[str, ...] = ()) -> r2rml.ClassMap:
+    return r2rml.ClassMap(term, term, ["ID"], [(f"{term}_{c}", c, "xsd:string") for c in columns], [(f"{term}_{to.lower()}", to, [("X", "ID")]) for to in links])
+
+
+def local(suggested: dict) -> dict[str, str]:
+    return {own: ontologies.local_name(several[0]["iri"]) for own, several in suggested.items()}
+
+
+def test_what_the_rows_are_decides_which_properties_suit_them() -> None:
+    people = ontologies.load("http://schema.org/terms", reader(PEOPLE))
+    maps = [table("Employees", "last_name", "birth_date", "title", "home_phone"), table("Shippers", "company_name", "phone", links=("Employees",)), table("Orders", "title", links=("Employees",))]
+    suggested, gaps = ontologies.suggest(maps, [people])
+    assert local(suggested) == {"Employees": "Person", "Employees_last_name": "familyName", "Employees_birth_date": "birthDate", "Employees_title": "jobTitle", "Employees_home_phone": "telephone",
+                                "Shippers": "Organization", "Shippers_company_name": "name", "Shippers_phone": "telephone", "Shippers_employees": "employee"}
+    assert suggested["Employees"][0]["why"].startswith("it has last name, birth date")
+    assert "title is for JobPosting" in gaps["Orders_title"][0] and "employee is for Organization" in gaps["Orders_employees"][0]
+
+
+def test_each_ontology_may_have_its_own_match_and_a_misleading_name_is_explained() -> None:
+    foaf = ontologies.load("http://xmlns.com/foaf/0.1/", reader("""@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix f: <http://xmlns.com/foaf/0.1/> . f:Person a rdfs:Class . f:title a rdf:Property . f:lastName a rdf:Property ; rdfs:domain f:Person . f:name a rdf:Property ."""))
+    people = ontologies.load("http://schema.org/terms", reader(PEOPLE))
+    suggested, gaps = ontologies.suggest([table("Employees", "last_name", "birth_date", "title", "title_of_courtesy")], [people, foaf])
+    assert [s["iri"] for s in suggested["Employees_last_name"]] == ["http://schema.org/familyName", "http://xmlns.com/foaf/0.1/lastName"]
+    assert "means Mr, Mrs or Dr" in gaps["Employees_title"][0] and suggested["Employees_title_of_courtesy"] == [{"iri": "http://xmlns.com/foaf/0.1/title", "why": "same meaning"}]
+
+
+def test_a_row_can_be_said_with_terms_of_several_ontologies(maps, voc) -> None:
+    choices = {"Orders": [{"iri": V + "Order"}, {"iri": V + "Request"}, {"iri": V + "Order"}], "Customers_notes": [{"iri": V + "note"}]}
+    links = ontologies.check(choices, maps, [voc])
+    assert len(links) == 3  # the same one twice is one
+    ontologies.map_shared(links, maps)
+    mapping = Graph().parse(data=r2rml.turtle(maps, BASE))
+    assert {URIRef(V + "Order"), URIRef(V + "Request")} < set(mapping.objects(None, RR["class"]))
 
 
 @pytest.mark.parametrize(("own", "iri", "said"), [
@@ -130,18 +176,18 @@ def test_suggestions_match_names_and_kinds(maps, voc) -> None:
     ("Orders", "http://elsewhere.example/X", "No ontology added"), ("Nothing", V + "Order", "no term called"), ("Orders", V + 'Order> . <x', "No ontology added")])
 def test_a_choice_that_cannot_work_is_refused(maps, voc, own: str, iri: str, said: str) -> None:
     with pytest.raises(ontologies.OntologyError, match=said):
-        ontologies.check({own: {"iri": iri}}, maps, [voc])
+        ontologies.check({own: [{"iri": iri}]}, maps, [voc])
 
 
 @pytest.mark.parametrize(("own", "iri", "relation"), [("Orders", "Order", "inverse"), ("Orders_order_date", "orderDate", "inverse"), ("Orders", "Order", "wrong")])
 def test_only_a_link_has_an_inverse(maps, voc, own: str, iri: str, relation: str) -> None:
     with pytest.raises(ontologies.OntologyError, match="cannot be related"):
-        ontologies.check({own: {"iri": V + iri, "relation": relation}}, maps, [voc])
+        ontologies.check({own: [{"iri": V + iri, "relation": relation}]}, maps, [voc])
 
 
 def chosen(maps, voc, **others: tuple[str, str]) -> list[ontologies.Link]:
-    choices = {own: {"iri": iri} for own, iri in ontologies.suggest(maps, [voc]).items()}
-    return ontologies.check(choices | {own: {"iri": iri, "relation": relation} for own, (iri, relation) in others.items()}, maps, [voc])
+    choices = ontologies.suggest(maps, [voc])[0]
+    return ontologies.check(choices | {own: [{"iri": iri, "relation": relation}] for own, (iri, relation) in others.items()}, maps, [voc])
 
 
 def test_reused_terms_are_in_the_ontology_and_the_mapping_beside_the_own_ones(maps, voc) -> None:
@@ -188,13 +234,13 @@ def test_rules_follow_the_hierarchy_and_gather_every_source(derived) -> None:
 
 def test_a_hierarchy_that_goes_in_circles_ends(maps) -> None:
     round_ = ontologies.load("http://voc.example/ns", reader(VOC + " v:Thing rdfs:subClassOf v:Order ."))
-    links = ontologies.check({"Orders": {"iri": V + "Order"}}, maps, [round_])
+    links = ontologies.check({"Orders": [{"iri": V + "Order"}]}, maps, [round_])
     assert len(rules.derive(links, maps, [round_], BASE)) == 3
 
 
 def test_a_table_without_a_key_has_no_rows_to_find(maps, voc) -> None:
     maps[1].key = []
-    links = ontologies.check({"Customers": {"iri": V + "Order"}, "Customers_notes": {"iri": V + "note"}}, maps, [voc])
+    links = ontologies.check({"Customers": [{"iri": V + "Order"}], "Customers_notes": [{"iri": V + "note"}]}, maps, [voc])
     assert rules.derive(links, maps, [voc], BASE) == []
 
 

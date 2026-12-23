@@ -37,6 +37,7 @@ DOCUMENTS = {
     "https://schema.org": "https://schema.org/version/latest/schemaorg-all-https.ttl",
 }
 _BUILT_IN = tuple(str(ns) for ns in (RDF, RDFS, OWL, XSD))
+_APPLIES = (RDFS.domain, URIRef("http://schema.org/domainIncludes"), URIRef("https://schema.org/domainIncludes"))
 _LANGUAGES = ("en", "", "en-us", "en-gb")
 
 
@@ -51,6 +52,7 @@ class Term:
     label: str
     comment: str = ""
     above: tuple[str, ...] = ()  # the classes or properties it is directly a kind of
+    applies: tuple[str, ...] = ()  # of a property: the classes it is for, if the ontology says
 
 
 @dataclass(frozen=True)
@@ -240,7 +242,8 @@ def _terms(graph: Graph) -> dict[str, Term]:
     return {
         iri: Term(iri, kind, _text(graph, URIRef(iri), RDFS.label, SKOS.prefLabel) or local_name(iri),
                   _text(graph, URIRef(iri), RDFS.comment, SKOS.definition, DCTERMS.description)[:240],
-                  tuple(sorted(str(o) for p in (RDFS.subClassOf, RDFS.subPropertyOf) for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef) and str(o) != iri)))
+                  tuple(sorted(str(o) for p in (RDFS.subClassOf, RDFS.subPropertyOf) for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef) and str(o) != iri)),
+                  tuple(sorted({str(o) for p in _APPLIES for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef)})) if kind != "class" else ())
         for iri, kind in sorted(kinds.items())
     }
 
@@ -282,26 +285,116 @@ def fits(kind: str, term: Term) -> bool:
     return term.kind == kind or (kind in ("object", "datatype") and term.kind == "property")
 
 
-def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> dict[str, str]:
-    """For each of the demo's terms, a term with the same name. The first ontology added wins."""
-    named: dict[str, list[Term]] = {}
+# Column names that mean a term called something else. Tried after the name itself, and only where the term applies.
+ALIASES = {
+    "phone": ("telephone",), "homephone": ("telephone", "phone"), "fax": ("faxNumber",), "title": ("jobTitle",),
+    "titleofcourtesy": ("honorificPrefix", "title"), "firstname": ("givenName",), "lastname": ("familyName",), "companyname": ("name",),
+}
+# Terms whose name misleads, why, and the columns they do suit.
+MISLEADING = {
+    "http://xmlns.com/foaf/0.1/title": ("means Mr, Mrs or Dr, not a job", ("titleofcourtesy",)),
+    "http://xmlns.com/foaf/0.1/phone": ("expects an address such as tel:+44-20-7946-0000, not a plain number", ()),
+}
+
+
+def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> tuple[dict[str, list[dict[str, str]]], dict[str, list[str]]]:
+    """For each of the demo's terms, at most one term of each ontology with the reason, and why others of like name do not suit.
+
+    A name alone misleads: schema:title is the title of a job posting. So a property is suggested only for a class
+    it applies to, and what a table's rows are is worked out first.
+    """
+    names: list[dict[str, list[Term]]] = []
     for ontology in ontologies:
+        named: dict[str, list[Term]] = {}
         for term in ontology.terms.values():
             for name in dict.fromkeys((_same(local_name(term.iri)), _same(term.label))):
                 named.setdefault(name, []).append(term)
-    out = {}
-    for target in targets(maps):
-        match = next((t for t in named.get(_same(target["name"]), []) if fits(target["kind"], t)), None)
-        if match:
-            out[target["term"]] = match.iri
-    return out
+        names.append(named)
+    out: dict[str, list[dict[str, str]]] = {}
+    gaps: dict[str, list[str]] = {}
+    for m in maps:
+        own = targets([m])
+        found = [_suggest_one(m, own, o, named) for o, named in zip(ontologies, names)]
+        # What one ontology shows the rows to be holds for the others too.
+        told = next(((kind, o.prefix or o.title) for (kind, _, _), o in zip(found, ontologies) if kind), None)
+        for (kind, matches, no), o, named in zip(found, ontologies, names):
+            if kind is None and told:
+                _, matches, no = _suggest_one(m, own, o, named, told)
+            for term, match in matches.items():
+                out.setdefault(term, []).append(match)
+            for term, why in no.items():
+                gaps.setdefault(term, []).append(why)
+    return out, gaps
+
+
+def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontology, named: dict[str, list[Term]],
+                 told: tuple[Term, str] | None = None) -> tuple[Term | None, dict[str, dict[str, str]], dict[str, str]]:
+    """What the rows of *m* are in *ontology*, a match for each of its terms, and why there is none for others."""
+    out: dict[str, dict[str, str]] = {}
+    gaps: dict[str, str] = {}
+
+    def above(iri: str) -> set[str]:
+        seen, todo = set(), [iri]
+        while todo:
+            if (now := todo.pop()) not in seen and now in ontology.terms:
+                seen.add(now)
+                todo += ontology.terms[now].above
+        return seen
+
+    def candidates(target: dict[str, str]) -> list[Term]:
+        name, table = _same(target["name"]), _same(m.term)
+        names = [name, *([name.removeprefix(table)] if target["kind"] != "class" else []), *(_same(a) for a in ALIASES.get(name, ()))]
+        found = [t for n in dict.fromkeys(names) if n for t in named.get(n, []) if fits(target["kind"], t)]
+        return list({t.iri: t for t in found}.values())
+
+    def anything(term: Term) -> bool:
+        """Whether it applies to whatever there is: no domain, or one with nothing above it that others are kinds of."""
+        return not term.applies or any(d not in ontology.terms or local_name(d) == "Thing" for d in term.applies)
+
+    columns = {t["term"]: (t, candidates(t)) for t in own if t["kind"] != "class"}
+    kind = next(iter(candidates(own[0])), None)
+    why = "same name"
+    if kind is None:
+        if any(re.match(r"(company|organi[sz]ation)", _same(t["name"])) for t, _ in columns.values()):
+            kind, why = next((t for t in named.get("organization", []) if t.kind == "class"), None), "it has a company name"
+    if kind is None:
+        votes: dict[str, list[str]] = {}
+        for t, terms in columns.values():
+            for d in {d for term in terms if term.iri not in MISLEADING for d in term.applies if d in ontology.terms}:
+                votes.setdefault(d, []).append(t["name"].replace("_", " "))
+        ranked = sorted(votes.items(), key=lambda v: -len(v[1]))
+        if ranked and len(ranked[0][1]) > 1 and (len(ranked) == 1 or len(ranked[1][1]) < len(ranked[0][1])):
+            kind, why = ontology.terms[ranked[0][0]], "it has " + ", ".join(ranked[0][1][:3])
+    if kind is None and told:
+        kind, why = next((t for t in named.get(_same(local_name(told[0].iri)), []) if t.kind == "class"), None), f"the same as in {told[1]}"
+    if kind is not None:
+        out[m.term] = {"iri": kind.iri, "why": why}
+    is_a = above(kind.iri) if kind else set()
+    label = ontology.prefix or ontology.title
+    for own_term, (target, terms) in columns.items():
+        no = []
+        for term in terms:
+            misleads, except_for = MISLEADING.get(term.iri, ("", ()))
+            if misleads and _same(target["name"]) not in except_for:
+                no.append(f"{label}:{local_name(term.iri)} {misleads}")
+            elif anything(term) or is_a & set(term.applies):
+                same = _same(local_name(term.iri)) == _same(target["name"]) or _same(term.label) == _same(target["name"])
+                out[own_term] = {"iri": term.iri, "why": "same name" if same else "same meaning"}
+                no = []
+                break
+            else:
+                applies = " or ".join(local_name(d) for d in term.applies[:2])
+                no.append(f"{label}:{local_name(term.iri)} is for {applies}" + (f", not {local_name(kind.iri)}" if kind else ""))
+        if no:
+            gaps[own_term] = no[0]
+    return kind, out, gaps
 
 
 def check(choices: dict[str, Any], maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> list[Link]:
-    """*choices*, own term to ``{"iri", "relation"}``, as cross-references. Raises OntologyError for one that cannot work."""
+    """*choices*, own term to a list of ``{"iri", "relation"}``, as cross-references. Raises OntologyError for one that cannot work."""
     known = {t["term"]: t["kind"] for t in targets(maps)}
     out = []
-    for own, choice in choices.items():
+    for own, choice in ((own, choice) for own, several in choices.items() for choice in several):
         iri, relation = str(choice.get("iri") or "").strip(), choice.get("relation") or "kind"
         if not iri:
             continue
@@ -315,15 +408,19 @@ def check(choices: dict[str, Any], maps: list[r2rml.ClassMap], ontologies: list[
             raise OntologyError(f"{own} is {kinds[known[own]]}, but {iri} is {kinds[term.kind]}.")
         if relation not in RELATIONS or (relation == "inverse" and known[own] != "object"):
             raise OntologyError(f"{own} cannot be related to {iri} that way: only a property for links has an inverse.")
-        out.append(Link(own, iri, relation))
+        if not any(x.own == own and x.iri == iri for x in out):
+            out.append(Link(own, iri, relation))
     return out
 
 
 def map_shared(links: list[Link], maps: list[r2rml.ClassMap]) -> None:
     """Have *maps* say each row with the shared terms too, where a mapping can: an inverse and a near match cannot."""
-    direct = {link.own: link.iri for link in links if link.relation in ("kind", "same")}
+    direct: dict[str, list[str]] = {}
+    for link in links:
+        if link.relation in ("kind", "same"):
+            direct.setdefault(link.own, []).append(link.iri)
     for m in maps:
-        m.classes += [direct[m.term]] if m.term in direct else []
+        m.classes += direct.get(m.term, [])
         m.also.update({p: direct[p] for p in [*(v[0] for v in m.values), *(link[0] for link in m.links)] if p in direct})
 
 

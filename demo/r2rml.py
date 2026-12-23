@@ -32,7 +32,7 @@ class ClassMap:
     values: list[tuple[str, str, str]] = field(default_factory=list)  # property, column, xsd datatype
     links: list[tuple[str, str, list[tuple[str, str]]]] = field(default_factory=list)  # property, class, (child, parent) columns
     classes: list[str] = field(default_factory=list)  # classes of other ontologies its rows also belong to
-    also: dict[str, str] = field(default_factory=dict)  # property to the property of another ontology it is also said with
+    also: dict[str, list[str]] = field(default_factory=dict)  # property to those of other ontologies it is also said with
 
 
 def base_iri(text: str) -> str:
@@ -108,7 +108,7 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
     mapped = {m.term for m in maps}
 
     def predicate(m: ClassMap, prop: str) -> str:
-        return f"rr:predicate ont:{prop}" + (f", <{m.also[prop]}>" if prop in m.also else "")
+        return ", ".join([f"rr:predicate ont:{prop}", *(f"<{iri}>" for iri in m.also.get(prop, []))])
 
     out = [
         "@prefix rr: <http://www.w3.org/ns/r2rml#> .",

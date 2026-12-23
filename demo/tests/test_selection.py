@@ -136,7 +136,7 @@ def test_a_schema_the_lookups_name_differently_is_found(rows, shop) -> None:  # 
 def test_cross_references_go_with_their_tables(rows, monkeypatch: pytest.MonkeyPatch) -> None:
     text = b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <http://voc.example/ns#Order> a owl:Class . <http://voc.example/ns#Customer> a owl:Class ."
     monkeypatch.setattr(server, "ONTOLOGIES", {"v": server.ontologies.load("http://voc.example/ns", lambda url: (text, "text/turtle", url))})
-    server.api_reuse_apply({"choices": {t + "s": {"iri": "http://voc.example/ns#" + t} for t in ("Order", "Customer")}, "infer": True})
+    server.api_reuse_apply({"choices": {t + "s": [{"iri": "http://voc.example/ns#" + t}] for t in ("Order", "Customer")}, "infer": True})
     assert choose(["Orders"])["dropped"] == ["Customers"]
     result = server.api_ontology({})
     assert result["infer"] and "ns#Order>" in result["links"]["turtle"] and "ns#Customer>" not in result["links"]["turtle"]

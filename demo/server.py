@@ -55,6 +55,7 @@ from auto_ontology.connectors.registry import (  # noqa: E402
     redact_connection_string,
 )
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
+import edits  # noqa: E402
 import linkeddata  # noqa: E402
 import ontologies  # noqa: E402
 import r2rml  # noqa: E402
@@ -792,7 +793,7 @@ def api_select(body: dict[str, Any]) -> dict[str, Any]:
         s.picked, s.keys = picked, keys
         s.data = selection.apply(s.full, picked, good)
         links = s.cache.get("links") or []
-        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer")}
+        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer", "edits")}
         if links:
             still = {t["term"] for t in ontologies.targets(_maps(s))}
             s.cache["links"] = [x for x in links if x.own in still]
@@ -1416,6 +1417,13 @@ def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], bas
     }
 
 
+def things(maps: list[r2rml.ClassMap]) -> list[dict[str, Any]]:
+    """The ontology in a few words: each kind of thing, what is known of it, and what it is linked to."""
+    mapped = {m.term for m in maps if m.key}
+    return [{"term": m.term, "named": bool(m.key), "values": [p.removeprefix(m.term + "_") for p, _, _ in m.values],
+             "links": [{"name": p.removeprefix(m.term + "_"), "to": target} for p, target, _ in m.links if target in mapped]} for m in maps]
+
+
 def default_base(db: Any, meta: dict[str, Any]) -> str:
     """A placeholder under example.com, the domain reserved for examples; the page asks for the real one."""
     parts = [meta.get("catalog") or db._catalog, *(meta.get("schemas") or [])[:1]]
@@ -1447,7 +1455,7 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     links: list[ontologies.Link] = s.cache.get("links") or []
     state = (base, tuple(links), infer := s.cache.get("infer") is True)
     if s.cache.get("ontologyState") == state:
-        return s.cache["ontology"]
+        return _with_edits(s)
     result: dict[str, Any] = {"base": base, "publishable": _virtuoso(s.db)}
     try:
         result["ossie"] = s.cache.get("ossie") or ossie_documents(s.db, s.data)
@@ -1478,9 +1486,118 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     else:
         s.cache["rules"] = []
     result["r2rml"] = r2rml_mapping(s.db, s.data, maps, base)
+    result["things"] = things(maps)
     s.cache.update(ontology=result, ontologyState=state, base=base, maps=maps)
     s.cache.pop("plan", None)
-    return result
+    return _with_edits(s)
+
+
+# --- documents edited by hand -----------------------------------------------------------------------------
+
+
+def _generated(result: dict[str, Any], doc: str, form: str = "") -> str:
+    """The document as the demo would write it now; empty if it would not."""
+    if doc == "ontology":
+        return result["owl"]["turtle"]
+    if doc == "r2rml":
+        return result["r2rml"]["queryTurtle" if form == "query" else "turtle"]
+    return result.get("links", {}).get("turtle", "") if doc == "links" else result.get("rules", {}).get(doc, "")
+
+
+def _with_edits(s: Session) -> dict[str, Any]:
+    result, kept = s.cache["ontology"], s.cache.get("edits") or {}
+    notes = {doc: list(e.warnings) for doc, e in kept.items()}
+    if "r2rml" in kept or "ontology" in kept:  # either can fall out with the other, so this is worked out anew
+        base = result["base"]
+        terms = kept["r2rml"].terms if "r2rml" in kept else {f"{base}ontology#{t['term']}" for t in ontologies.targets(_maps(s))}
+        missing = edits.undeclared(_in_use(s, result, "ontology"), terms, base)
+        if missing:
+            notes["r2rml" if "r2rml" in kept else "ontology"].append(
+                f"The mapping uses {', '.join(missing[:6])}{' and others' if len(missing) > 6 else ''}, which the ontology does not describe.")
+    return {**result, "edits": {
+        doc: {"text": e.text, "form": e.form, "warnings": notes[doc], "stale": _generated(result, doc, e.form) != e.of, "name": edits.NAMES[doc]}
+        for doc, e in kept.items()}}
+
+
+def _in_use(s: Session, result: dict[str, Any], doc: str) -> str:
+    edit = (s.cache.get("edits") or {}).get(doc)
+    return edit.text if edit else _generated(result, doc)
+
+
+def _source_columns(s: Session) -> Any:
+    """Asks the source which columns a table, or a query in brackets, has. No rows are read."""
+    def ask(reads: str) -> list[str]:
+        sql = f"SELECT * FROM {reads}{' x' if reads.startswith('(') else ''} WHERE 1 = 0"
+        ok, why = is_read_only(sql, s.db.dialect)
+        if not ok:
+            raise edits.EditError(f"this cannot be read: {why}")
+        try:
+            return [str(c) for c in s.db.execute(sql, timeout_s=KEY_CHECK_S).columns]
+        except StatementTimeout as exc:
+            raise edits.EditError("the source took too long to describe this.") from exc
+        except pyodbc.Error as exc:
+            raise edits.EditError(f"the source refused this: {_pyodbc_message(exc)}") from exc
+
+    return ask
+
+
+def _read_mapping(s: Session, text: str, base: str) -> edits.Mapping:
+    return edits.read_mapping(text, base, dialect=s.db.dialect, read_only=is_read_only, columns=_source_columns(s), virtuoso=_virtuoso(s.db))
+
+
+def api_edit(body: dict[str, Any]) -> dict[str, Any]:
+    """Use a document as edited, if it passes. Cross-references go back into the form they came from."""
+    s = _need_session()
+    result = api_ontology({})
+    doc, text, form = str(body.get("doc")), str(body.get("text") or "").replace("\r\n", "\n"), "query" if body.get("form") == "query" else "table"
+    base, now = result["base"], _generated(result, doc, form)
+    if doc not in edits.NAMES or not now:
+        raise ApiError("There is no such document to edit now.", 400, "EditError")
+    warnings, terms = [], set()
+    try:
+        if doc == "links":
+            s.cache["links"] = ontologies.check(edits.read_links(text, base, now), _maps(s), list(ONTOLOGIES.values()))
+            return api_ontology({})
+        if doc == "macros":
+            edits.check_macros(text, linkeddata.Names(base).library("macros") if _virtuoso(s.db) else base + "library")
+        elif doc == "r2rml":
+            read = _read_mapping(s, text, base)
+            warnings, terms = read.warnings, read.terms
+            if _virtuoso(s.db):
+                _publishing(lambda _s, remote: {"quadMaps": linkeddata.compile_mapping(remote, linkeddata.Names(base), edits.without_double(text))})
+        else:
+            edits.parse(text)
+    except edits.EditError as exc:
+        raise ApiError(str(exc), 400, f"line {exc.line}" if exc.line else "EditError") from exc
+    except (ontologies.OntologyError, linkeddata.LinkedDataError) as exc:
+        raise ApiError(str(exc), 400, type(exc).__name__) from exc
+    kept = s.cache.setdefault("edits", {})
+    kept.pop(doc, None)
+    if text.strip() != now.strip():
+        kept[doc] = edits.Edit(text, now, form if doc == "r2rml" else "", terms, warnings)
+    s.cache.pop("plan", None)
+    return _with_edits(s)
+
+
+def api_edit_settle(body: dict[str, Any]) -> dict[str, Any]:
+    """What to do about an edit: ``keep`` it as it is, take the ``new`` one, or show the ``difference`` or a ``merge`` of the two."""
+    s = _need_session()
+    result, doc = api_ontology({}), str(body.get("doc"))
+    edit = (s.cache.get("edits") or {}).get(doc)
+    if edit is None:
+        raise ApiError("This document is not edited.", 400, "EditError")
+    now, how = _generated(result, doc, edit.form), body.get("how")
+    if how == "difference":
+        return {"difference": edits.difference(now, edit.text)}
+    if how == "merge":
+        text, clashes = edits.merge(edit.of, edit.text, now)
+        return {"text": text, "clashes": clashes}
+    if how == "new":
+        s.cache["edits"].pop(doc)
+    elif how == "keep":
+        edit.of = now
+    s.cache.pop("plan", None)
+    return _with_edits(s)
 
 
 # --- reusing other ontologies -----------------------------------------------------------------------------
@@ -1506,9 +1623,13 @@ def _maps(s: Session) -> list[r2rml.ClassMap]:
 
 def _reuse_state(s: Session) -> dict[str, Any]:
     maps, added = _maps(s), list(ONTOLOGIES.values())
+    suggested, gaps = ontologies.suggest(maps, added)
+    chosen: dict[str, list[dict[str, str]]] = {}
+    for x in s.cache.get("links") or []:
+        chosen.setdefault(x.own, []).append({"iri": x.iri, "relation": x.relation})
     return {"ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
-            "suggested": ontologies.suggest(maps, added), "infer": s.cache.get("infer") is True,
-            "chosen": {x.own: {"iri": x.iri, "relation": x.relation} for x in s.cache.get("links") or []}}
+            "suggested": suggested, "gaps": gaps, "infer": s.cache.get("infer") is True,
+            "chosen": chosen}
 
 
 def api_reuse(body: dict[str, Any]) -> dict[str, Any]:
@@ -1579,15 +1700,30 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
         if linkeddata.is_ours(remote, linkeddata.Names(base)):
             s.cache.pop("plan", None)
             return {"base": base, "published": True}
+        edited = s.cache.get("edits") or {}
+        stale = [e["name"] for e in result["edits"].values() if e["stale"]]
+        if stale:
+            raise linkeddata.LinkedDataError(f"Edited by hand, but the demo would now write it differently: {', '.join(n.lower() for n in stale)}. Choose which version to use first.")
         usable = [m for m in _maps(s) if m.key]
-        if not usable:
+        if "r2rml" in edited:
+            try:
+                read = _read_mapping(s, edited["r2rml"].text, base)
+            except edits.EditError as exc:
+                raise linkeddata.LinkedDataError(str(exc)) from exc
+            classes = [c.removeprefix(base + "ontology#") for c in read.classes if c.startswith(base + "ontology#")]
+            tables, mapping = read.tables, edits.without_double(edited["r2rml"].text)
+            if not classes:
+                raise linkeddata.LinkedDataError("The edited mapping gives its rows no class of this ontology, so there would be nothing to look up.")
+        elif usable:
+            classes, tables, mapping = [m.term for m in usable], [m.table for m in usable], r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
+        else:
             raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
-        mapping = r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
-        plan = linkeddata.prepare(remote, base=base, ontology_ttl=result["owl"]["turtle"] + "\n" + result.get("links", {}).get("turtle", ""),
-                                  mapping_ttl=mapping, classes=[m.term for m in usable], tables=[m.table for m in usable], rules=s.cache["rules"])
+        plan = linkeddata.prepare(remote, base=base, ontology_ttl=_in_use(s, result, "ontology") + "\n" + result.get("links", {}).get("turtle", ""),
+                                  mapping_ttl=mapping, classes=classes, tables=tables, rules=s.cache["rules"],
+                                  written={k: e.text for k, e in edited.items() if k in ("macros", "spin", "shacl")})
         s.cache["plan"] = plan
         return {"base": base, "published": False, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
-                "engines": plan.engines, "rules": len(plan.rules), "infer": result["infer"],
+                "engines": plan.engines, "rules": len(plan.rules), "edited": [e["name"] for e in result["edits"].values()], "infer": result["infer"],
                 "privateTables": plan.private_tables, "collisions": plan.collisions,
                 "graphs": {"data": plan.names.data, "ontology": plan.names.ontology, "mapping": plan.names.mapping}}
 
@@ -1626,6 +1762,8 @@ ROUTES = {
     "/api/query": api_query,
     "/api/extract": api_extract,
     "/api/ontology": api_ontology,
+    "/api/edit": api_edit,
+    "/api/edit/settle": api_edit_settle,
     "/api/prefixes": api_prefixes,
     "/api/reuse": api_reuse,
     "/api/reuse/apply": api_reuse_apply,

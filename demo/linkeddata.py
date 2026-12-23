@@ -137,6 +137,7 @@ class Plan:
     collisions: list[str] = field(default_factory=list)
     rules: list[inference.Rule] = field(default_factory=list)
     engines: list[str] = field(default_factory=list)  # those this server has, the one to prefer first
+    written: dict[str, str] = field(default_factory=dict)  # rules edited by hand, by kind
 
 
 # --- before anything is written ---------------------------------------------------------------------------
@@ -195,13 +196,8 @@ def _private(remote: Remote, tables: list[str]) -> list[str]:
     return out
 
 
-def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, classes: list[str], tables: list[str],
-            rules: list[inference.Rule] | None = None) -> Plan:
-    """Compile the mapping and report what publishing would do. Leaves nothing behind."""
-    names = Names(base)
-    lacking = missing(remote)
-    if lacking:
-        raise LinkedDataError("This Virtuoso server lacks " + ", ".join(lacking) + ". Publishing needs a build whose R2RML support makes rewrite rules.")
+def compile_mapping(remote: Remote, names: Names, mapping_ttl: str) -> str:
+    """The quad maps Virtuoso would make of a mapping. Leaves nothing behind."""
     scratch = names.base + "r2rml-preview#"
     try:
         remote.load(mapping_ttl, scratch)
@@ -210,8 +206,19 @@ def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, c
         remote.clear(scratch)
     if "create" not in quad_maps:
         raise LinkedDataError("Virtuoso made no quad maps from the mapping.")
+    return quad_maps
+
+
+def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, classes: list[str], tables: list[str],
+            rules: list[inference.Rule] | None = None, written: dict[str, str] | None = None) -> Plan:
+    """Compile the mapping and report what publishing would do. Leaves nothing behind."""
+    names = Names(base)
+    lacking = missing(remote)
+    if lacking:
+        raise LinkedDataError("This Virtuoso server lacks " + ", ".join(lacking) + ". Publishing needs a build whose R2RML support makes rewrite rules.")
+    quad_maps = compile_mapping(remote, names, mapping_ttl)
     return Plan(names, ontology_ttl, mapping_ttl, quad_maps, classes, _private(remote, tables), _collisions(remote, names), rules or [],
-                [engine for engine, procedure in ENGINES.items() if has(remote, procedure)] if rules else [])
+                [engine for engine, procedure in ENGINES.items() if has(remote, procedure)] if rules else [], written or {})
 
 
 # --- publishing and removing ------------------------------------------------------------------------------
@@ -298,14 +305,15 @@ def _make_rules(remote: Remote, plan: Plan, engine: str) -> str:
     if engine == "builtin":
         return f"rule set <{names.rule_set}>"
     library = names.library(engine)
+    text = plan.written.get(engine) or (inference.macros(plan.rules, library) if engine == "macros" else getattr(inference, engine)(plan.rules))
     if engine != "macros":
-        remote.load(getattr(inference, engine)(plan.rules), names.rules)
+        remote.load(text, names.rules)
     _note(remote, names, engine)
     if engine == "shacl":
         remote.db.execute(f"SELECT DB.DBA.SHACL_RULES_COMPILE_GRAPH('{names.rules}', '{library}')")
     else:
-        remote.define(inference.macros(plan.rules, library) if engine == "macros" else remote.text(f"DB.DBA.SPARQL_SPIN_GRAPH_TO_DEFSPIN('{names.rules}')"))
-    return f"{len(plan.rules)} rules in the library <{library}>, and the rule set <{names.rule_set}>"
+        remote.define(text if engine == "macros" else remote.text(f"DB.DBA.SPARQL_SPIN_GRAPH_TO_DEFSPIN('{names.rules}')"))
+    return ("Edited rules" if engine in plan.written else f"{len(plan.rules)} rules") + f" in the library <{library}>, and the rule set <{names.rule_set}>"
 
 
 def try_rules(remote: Remote, plan: Plan, engine: str) -> list[dict[str, Any]]:

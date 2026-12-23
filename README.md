@@ -51,6 +51,18 @@ ODBC_FILEDSN_DIRS="$HOME/dsn" ODBC_ALLOWED_DRIVERS="OpenLink Virtuoso ODBC Drive
 
 ## Interactive demo (iODBC)
 
+The page is one path of five steps: **Connect, Choose, Draft, Cross-reference, Publish** (or Export, for a source other than
+Virtuoso). Each has one main button, and any step can be returned to. **Detail**, at the top right, sets how much is shown:
+
+| Level | Shows |
+|---|---|
+| Guided | One plain question at a time, with real rows and a summary of what the data describes |
+| Detailed | Also the matches and their reasons, SQL, the ingest preview, the documents and inference choices |
+| Technical | Also driver settings, the quad maps, what is and is not stored, and editing (see below) |
+
+The level changes what is shown, never what is done, and is remembered. A card can be opened in full at any level. Whatever
+needs a decision, such as making tables public, is shown at every level.
+
 The app in `demo/` is a stdlib HTTP server bound to `127.0.0.1:8765`, with one static page.
 See Setup above for how to start it.
 
@@ -67,10 +79,10 @@ See Setup above for how to start it.
   matches, such as `Order%`. With none ticked, all are used. The choice covers the ingest preview, both ontologies, the
   mapping and what is published. **What goes in**, above the preview and the ontology, names the tables that chosen ones refer
   to but you left out, and can add them.
-- **Next.** Takes the ticked items to **Object**, **SQL**, or both together, or on to the ingest preview or the ontology. A
-  bar above the panes switches between the items. Those that foreign keys link also get one joined query for each linked
-  group. It follows links from a table to those it refers to, never back, so no row is repeated by another table's; a second
-  table that refers to the same one is left on its own. Links are looked up for the first 20 items.
+- **Looking at what you ticked.** **Object**, **SQL**, or both together, open on the ticked items, with a bar to switch between
+  them. Those that foreign keys link also get one joined query for each linked group. It follows links from a table to those it
+  refers to, never back, so no row is repeated by another table's; a second table that refers to the same one is left on its
+  own. Links are looked up for the first 20 items.
 - **Views, and tables without a primary key.** Under **What goes in**, choose the columns that identify a row. The demo asks
   the source whether they do: columns whose values repeat are refused, and rows with no value there are left out. A check
   that takes over 10 seconds is given up, and the page says so. A key seen to be unique today is not guaranteed to stay so.
@@ -133,12 +145,18 @@ needs [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) in the connecto
 
 ## Cross-referencing shared ontologies
 
-Below the RDF Ontology, **Cross-reference with shared ontologies** takes an ontology's prefix, such as `foaf`, or its IRI,
+The **Cross-reference** step takes an ontology's prefix, such as `foaf`, or its IRI,
 such as `http://xmlns.com/foaf/0.1/`. Matches from [prefix.cc](http://prefix.cc/) are shown as you type, by prefix or by part of the
 IRI. The demo fetches that site's list once and searches it locally, so what you type is not sent there; an IRI works without
 it. The demo server reads the ontology (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
-classes and properties, and suggests the ones named like your own. Nothing is used until you press **Use these
-cross-references**. **Cross-references**, beside the ontology and the mapping, then shows the result as RDF.
+classes and properties, and suggests matches, at most one in each ontology for a term. Nothing is used until you press **Use
+these** or go on to the next step. **Cross-references**, among the documents under Draft, then shows the result as RDF.
+
+A shared name is not enough for a suggestion. The demo first works out what a table's rows are, from its name or its columns:
+`last_name`, `first_name` and `birth_date` make a row of `Employees` a `schema:Person`. It then suggests only properties the
+ontology says apply to that class, so `title` becomes `schema:jobTitle` and not `schema:title`, which is for job postings. A
+short list covers names that mislead without the ontology saying so, such as `foaf:title` (Mr, Mrs, Dr). Where a term of like
+name does not suit, the reason is given.
 
 | Your term... | Class | Property | Used for inference |
 |---|---|---|---|
@@ -157,6 +175,24 @@ Rows can then be found by the shared terms in one of two ways:
 - **Keep the mapping to your own terms, and infer the shared ones.** **Inference rules** shows the rules made from the
   cross-references, as Virtuoso macros, SPIN or SHACL. They follow inverses and the shared ontology's hierarchy, so an Order is
   found as a `schema:Thing` too.
+
+## Editing by hand
+
+At the Technical level, under **The documents**, the ontology, the R2RML mapping, the cross-references and the inference rules can
+be edited, or replaced with a file. An edit is checked first, and an error names its line and leaves your text in place:
+
+- **Mapping.** Every table, query and column must exist in the source, each `rr:sqlQuery` must be a single `SELECT`, and Virtuoso is
+  asked to compile it without creating anything. A query must name tables in full (`Demo.demo.Orders`) on Virtuoso. The tables that
+  publishing would expose are read from the edited mapping itself, so the warning about public data stays right; a query whose
+  tables cannot be told is refused.
+- **Cross-references** go back into the matches of the Cross-reference step. Comments are not kept.
+- **Macro rules** may hold only macro definitions. SPIN and SHACL are checked for valid Turtle, and compiled when you publish.
+- **Ontology.** Terms the mapping uses but the ontology does not describe are pointed out.
+
+An edit is never overwritten. If you then choose other tables or another base IRI, and the demo would write the document
+differently, it says so at every level and waits for you to keep yours, take the new one or merge the two. Edits last until you
+connect again; download what you want to keep. The Ossie documents and the quad maps cannot be edited: Virtuoso makes the quad maps
+from the mapping.
 
 ## RDF Views in Virtuoso
 
