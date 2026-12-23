@@ -47,13 +47,19 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
   label { display: block; font-size: 12.5px; font-weight: 600; margin: 10px 0 4px; }
   label.inline { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; margin: 0 12px 0 0; }
-  input[type=text], input[type=password], input[type=number], select, textarea {
+  input[type=text], input[type=url], input[type=password], input[type=number], select, textarea {
     width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg);
     color: var(--ink); font: inherit; }
   textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; resize: vertical; }
   input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, [tabindex]:focus-visible {
     outline: 2px solid var(--focus); outline-offset: 1px; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 14px 0 0; padding: 6px 12px 10px; } legend { font-size: 12.5px; font-weight: 600; padding: 0 4px; }
+  fieldset label.inline { margin-top: 6px; } fieldset .hint { margin-left: 22px; } .trial pre { margin: 6px 0 12px; max-height: none; }
+  .reuse { display: grid; grid-template-columns: minmax(110px, 180px) 150px 1fr; gap: 10px; align-items: start; padding: 4px 0; }
+  .reuse label { margin: 8px 0 0; overflow-wrap: anywhere; }
+  @media (max-width: 600px) { .reuse { grid-template-columns: 1fr; gap: 2px; } }
+  #reuseCard code, #viewsCard code, #viewsCard li, #viewsCard a { overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .row > * { flex: 0 0 auto; }
   .row > .grow { flex: 1 1 120px; min-width: 0; }
@@ -94,6 +100,8 @@
   .scroll { overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; }
   .stage { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .stage:last-child { border-bottom: 0; }
+  #viewsResult .stage b { flex: 0 0 32%; }
+  #dmBar { flex-shrink: 1; min-width: 0; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .chip { cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   details { margin: 8px 0; } summary { cursor: pointer; font-weight: 600; }
@@ -255,7 +263,7 @@
           <a href="https://www.openlinksw.com/virtuoso/docs/vector-index/" target="_blank" rel="noopener noreferrer">native vector index</a>
           over <a href="https://www.openlinksw.com/virtuoso/docs/vector-index/howto-sql-vector-index/" target="_blank" rel="noopener noreferrer">SQL text columns</a>,
           and can create the embeddings itself. See it live at <a href="https://vec.demo.openlinksw.com/sparql" target="_blank" rel="noopener noreferrer">vec.demo.openlinksw.com</a>.
-          Auto-Ontology would need a storage backend for it, which does not exist yet.</div>
+          A Virtuoso vector store for Auto-Ontology is on <a href="https://github.com/OpenLinkSoftware/auto-ontology/tree/feat/virtuoso-vector-store" target="_blank" rel="noopener noreferrer">a branch of OpenLink's fork</a>, not in Auto-Ontology itself.</div>
         <div id="parts"></div>
       </div>
     </div>
@@ -295,7 +303,7 @@
           <div class="note derived">
             <span class="badge warn">Not stored in Auto-Ontology's PostgreSQL database</span>
             <p>Generated on demand, as an enhancement. Auto-Ontology's backend has no RDF export. <span id="owlSource"></span>
-              It is produced by this demo's code, not by Auto-Ontology, and nothing is saved back.</p>
+              It is produced by this demo's code, not by Auto-Ontology, and nothing is saved back to it.</p>
           </div>
           <label for="baseIri">Base IRI <span class="sub">(what every term and row is named under)</span></label>
           <div class="row"><input class="grow" type="text" id="baseIri" autocomplete="off" spellcheck="false"><button type="button" id="applyBase">Apply</button></div>
@@ -303,11 +311,13 @@
           <div class="row" role="radiogroup" aria-label="RDF document" style="margin-top:12px">
             <label class="inline"><input type="radio" name="rdfDoc" value="ontology" checked> Ontology</label>
             <label class="inline"><input type="radio" name="rdfDoc" value="r2rml"> R2RML mapping</label>
+            <label class="inline" id="docLinks" hidden><input type="radio" name="rdfDoc" value="links"> Cross-references</label>
+            <label class="inline" id="docRules" hidden><input type="radio" name="rdfDoc" value="rules"> Inference rules</label>
           </div>
           <div class="row" style="margin-top:8px">
             <span class="badge" id="ontoStats"></span>
             <button type="button" id="copyTtl">Copy</button>
-            <button type="button" id="downloadTtl">Download .ttl</button>
+            <button type="button" id="downloadTtl">Download</button>
           </div>
           <div id="r2rmlNote" hidden>
             <div class="hint" style="margin-top:8px">A W3C <a href="https://www.w3.org/TR/r2rml/" target="_blank" rel="noopener noreferrer">R2RML</a> mapping from these tables to the ontology's terms, for any R2RML processor that can reach this database.</div>
@@ -319,8 +329,53 @@
             <div class="hint" id="r2rmlQueryHint" hidden>Each query selects the columns the mapping uses, in this database's own SQL. Edit one to filter, join or compute, keeping the column names the mapping refers to.</div>
             <div id="r2rmlLeftOut"></div>
           </div>
+          <div id="rulesNote" hidden>
+            <div class="hint" style="margin-top:8px">What finds these rows by shared terms when the mapping has only your own. The three say the same thing, as far as each can.</div>
+            <div class="row" role="radiogroup" aria-label="How the rules are written" style="margin-top:8px">
+              <span class="sub">Written as</span>
+              <label class="inline"><input type="radio" name="ruleForm" value="macros" checked> Virtuoso macros</label>
+              <label class="inline"><input type="radio" name="ruleForm" value="spin"> SPIN</label>
+              <label class="inline"><input type="radio" name="ruleForm" value="shacl"> SHACL</label>
+            </div>
+          </div>
           <pre id="ttl"></pre>
         </div>
+      </div>
+
+      <div class="card" id="reuseCard" hidden>
+        <h2>Cross-reference with shared ontologies</h2>
+        <p class="hint">Add an ontology by its IRI, then say how your classes and properties, which come from the SQL tables, relate to its own. Your terms stay
+          as they are; the cross-references are a mapping between the two ontologies.</p>
+        <label for="reuseIri">Ontology IRI</label>
+        <div class="row"><input class="grow" type="url" id="reuseIri" list="knownOntologies" autocomplete="off" spellcheck="false" placeholder="http://schema.org/">
+          <button type="button" id="reuseAdd">Add</button></div>
+        <datalist id="knownOntologies"><option value="http://schema.org/">Schema.org</option><option value="http://xmlns.com/foaf/0.1/">FOAF</option>
+          <option value="http://www.w3.org/ns/org#">W3C Organization Ontology</option><option value="http://purl.org/goodrelations/v1#">GoodRelations</option>
+          <option value="http://www.w3.org/2006/vcard/ns#">vCard</option></datalist>
+        <div id="reuseStatus" role="status" aria-live="polite"></div>
+        <div id="reuseList"></div>
+        <div id="reuseTerms"></div>
+        <fieldset id="reuseHow" hidden>
+          <legend>How should rows be found by the shared terms?</legend>
+          <label class="inline"><input type="radio" name="reuseMode" value="mapping" checked> Write both terms in the R2RML mapping</label>
+          <div class="hint">Works in every query and with any R2RML processor.</div>
+          <label class="inline"><input type="radio" name="reuseMode" value="infer"> Keep the mapping to your own terms, and infer the shared ones</label>
+          <div class="hint">Needs inference rules, which a query must name. They also follow inverses, and the shared ontology's own hierarchy: an Order is found as a Thing too.</div>
+        </fieldset>
+        <div class="row" id="reuseActions" style="margin-top:10px" hidden>
+          <button type="button" class="primary" id="reuseApply">Use these cross-references</button>
+          <button type="button" id="reuseClear">Clear all</button><span class="sub" id="reuseCount"></span>
+        </div>
+      </div>
+
+      <div class="card" id="viewsCard" hidden>
+        <h2>Publish as Linked Data from Virtuoso</h2>
+        <p class="hint">Turns the R2RML mapping into RDF Views (quad maps) in this Virtuoso server. The rows stay in their tables; nothing is copied. Every
+          IRI is then an address that answers: RDF to a program, and a page about the thing to a browser.</p>
+        <div class="row"><button type="button" id="viewsPlan">Review the quad maps</button></div>
+        <div id="viewsStatus" role="status" aria-live="polite"></div>
+        <div id="viewsPlanBox"></div>
+        <div id="viewsResult"></div>
       </div>
     </div>
   </section>
@@ -414,7 +469,7 @@ async function connect() {
   busy($("connStatus"), "Connecting…");
   try {
     const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
-    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, sampleSql: "", lists: {}, kind: "tables" });
+    Object.assign(S, { nav: info, connected: null, tables: [], selected: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
     $("connBox").open = false; $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
     if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
@@ -501,7 +556,7 @@ async function readScope() {
   try {
     const info = await api("/api/connect", { fromLookup: true, catalog: catalogNow(), schemas, schemasNamed: schemas.length > 0 });
     const t = await api("/api/tables", {});
-    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, base: "" }); renderTiles(); }
+    if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null, base: "" }); renderTiles(); }
   } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
   finally { S.reading = false; }
   if (failed && nav === S.nav && key === scopeKey()) return fill(box, el("div", { class: "status err" }, failed), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
@@ -606,31 +661,155 @@ async function loadOnto() {
       fill($("ossieLimitList"), ...o.limits.map((t) => el("li", {}, t))); $("ossieLimits").hidden = !o.limits.length;
       showOssieDoc();
     }
-    showRdfDoc();
+    showRdfDoc(); resetViews(); showOntoKind(document.querySelector("#ontoKinds [aria-selected=true]").dataset.kind);
     $("owlSource").textContent = r.owl.derivedFrom === "ossie"
       ? "It is a translation of the Ossie ontology in the other view: concepts become classes, value-typed relationships datatype properties, links object properties, identity owl:hasKey."
       : "The Ossie conversion failed, so this RDF ontology was generated directly from the catalog instead: tables become classes, columns datatype properties, foreign keys object properties.";
   } catch (e) { $("ossieText").textContent = e.message; $("ttl").textContent = e.message; }
 }
 const rdfKind = () => document.querySelector("input[name=rdfDoc]:checked").value;
+const ruleForm = () => document.querySelector("input[name=ruleForm]:checked").value;
 const byQuery = () => document.querySelector("input[name=r2rmlRows]:checked").value === "query";
 const leftOut = (title, items) => items.length ? el("details", {}, el("summary", {}, title), el("ul", {}, ...items.map((t) => el("li", {}, t)))) : null;
 function showRdfDoc() {
   const r = S.onto; if (!r) return;
-  const mapping = rdfKind() === "r2rml", m = r.r2rml || { turtle: "This recording was made before the demo wrote R2RML.", tables: 0, columns: 0, links: 0, skipped: [], columnsLeftOut: [] };
+  const m = r.r2rml || { turtle: "This recording was made before the demo wrote R2RML.", tables: 0, columns: 0, links: 0, skipped: [], columnsLeftOut: [] };
   $("r2rmlQueryHint").hidden = !byQuery();
+  const more = { links: r.links, rules: r.rules };
+  for (const [kind, id] of [["links", "docLinks"], ["rules", "docRules"]]) $(id).hidden = !more[kind];
+  if (rdfKind() in more && !more[rdfKind()]) document.querySelector("input[name=rdfDoc][value=ontology]").checked = true;
+  $("rulesNote").hidden = rdfKind() !== "rules";
+  if (rdfKind() in more) {
+    S.ttl = rdfKind() === "links" ? r.links.turtle : r.rules[ruleForm()]; $("ttl").textContent = S.ttl; $("r2rmlNote").hidden = true;
+    $("ontoStats").textContent = rdfKind() === "links" ? `${r.links.count} cross-references` : `${r.rules.count} shared terms can be found`;
+    return;
+  }
+  const mapping = rdfKind() === "r2rml";
   S.ttl = !mapping ? r.owl.turtle : byQuery() ? m.queryTurtle || "This recording was made before the demo wrote SQL query bindings." : m.turtle; $("ttl").textContent = S.ttl; $("r2rmlNote").hidden = !mapping;
   $("ontoStats").textContent = mapping ? `${m.tables} tables · ${m.columns} columns · ${m.links} links`
     : `${r.owl.classes} classes · ${r.owl.datatypeProperties} datatype properties · ${r.owl.objectProperties} object properties`;
   fill($("r2rmlLeftOut"), leftOut(`${m.skipped.length} tables and views not mapped`, m.skipped.map((t) => `${t.table}: ${t.reason}`)),
     leftOut(`${m.columnsLeftOut.length} columns not mapped: the ontology has no property for them`, m.columnsLeftOut));
 }
+// ---- cross-referencing shared ontologies --------------------------------------------------------
+const RELATION_NAMES = { kind: "is a kind of", same: "is the same as", inverse: "is the inverse of", close: "is close to (no inference)" };
+const KIND_LIST = { class: "termsClass", object: "termsObject", datatype: "termsDatatype" };
+const working = (node, text) => fill(node, el("div", { class: "status" }, el("span", { class: "spin" }), " " + text));
+const failed = (node, e) => fill(node, el("div", { class: "status err" }, e.message));
+
+async function reuse(body, note) {
+  if (note) working($("reuseStatus"), note);
+  try { S.reuse = await api("/api/reuse", body); fill($("reuseStatus")); showReuse(); return true; }
+  catch (e) { failed($("reuseStatus"), e); return false; }
+}
+function showReuse() {
+  const r = S.reuse;
+  fill($("reuseList"), ...r.ontologies.map((o) => el("div", { class: "stage" }, el("b", {}, o.title), el("code", {}, o.iri),
+    el("span", { class: "sub" }, `${o.classes} classes · ${o.properties} properties`),
+    el("button", { type: "button", "aria-label": "Remove " + o.title, onclick: async () => { const used = Object.keys(r.chosen).length; if (await reuse({ remove: o.iri }) && used) refreshOnto(); } }, "Remove"))));
+  $("reuseActions").hidden = $("reuseHow").hidden = !r.ontologies.length;
+  document.querySelector(`input[name=reuseMode][value=${r.infer ? "infer" : "mapping"}]`).checked = true;
+  if (!r.ontologies.length) { fill($("reuseTerms")); return; }
+  const all = r.ontologies.flatMap((o) => o.terms), fitting = (kind) => all.filter((t) => t.kind === kind || (kind !== "class" && t.kind === "property"));
+  const lists = Object.entries(KIND_LIST).map(([kind, id]) => el("datalist", { id }, ...fitting(kind).map((t) => el("option", { value: t.iri }, t.label))));
+  const about = new Map(all.map((t) => [t.iri, t]));
+  const row = (t) => {
+    const chosen = r.chosen[t.term], guess = chosen ? "" : r.suggested[t.term], id = "reuse-" + t.term;
+    const relation = el("select", { "aria-label": `How ${t.name} relates to it`, "data-relation": t.term },
+      ...Object.entries(RELATION_NAMES).filter(([k]) => k !== "inverse" || t.kind === "object").map(([k, text]) => el("option", { value: k, selected: chosen && chosen.relation === k }, text)));
+    relation.addEventListener("change", () => countReuse());
+    const note = el("div", { class: "hint", id: id + "-note" });
+    const input = el("input", { type: "url", id, list: KIND_LIST[t.kind], value: (chosen && chosen.iri) || guess || "", autocomplete: "off", spellcheck: "false", "data-term": t.term, "aria-describedby": id + "-note" });
+    const explain = () => { const term = about.get(input.value.trim()); note.textContent = !input.value.trim() ? "" : term ? (input.value === guess ? "Suggested: same name. " : "") + clip(term.comment, 160) : "Not declared by the ontologies added here."; countReuse(); };
+    input.addEventListener("input", explain); explain();
+    return el("div", { class: "reuse" }, el("label", { for: id }, t.name, " ", el("span", { class: "sub" }, { class: "class", object: "link", datatype: "value" }[t.kind])), relation, el("div", {}, input, note));
+  };
+  const groups = Map.groupBy ? Map.groupBy(r.targets, (t) => t.of) : r.targets.reduce((m, t) => m.set(t.of, [...(m.get(t.of) || []), t]), new Map());
+  fill($("reuseTerms"), ...lists, ...[...groups].map(([name, terms]) => {
+    const n = terms.filter((t) => r.chosen[t.term] || r.suggested[t.term]).length;
+    return el("details", { open: n > 0 && groups.size <= 6 }, el("summary", {}, name, el("span", { class: "sub" }, n ? ` · ${n} of ${terms.length} filled in` : ` · ${terms.length} terms`)), ...terms.map(row));
+  }));
+  countReuse();
+}
+const reuseMode = () => document.querySelector("input[name=reuseMode]:checked").value;
+const reuseChoices = () => Object.fromEntries([...document.querySelectorAll("#reuseTerms .reuse")].map((row) => [row.querySelector("input"), row.querySelector("select")])
+  .filter(([input]) => input.value.trim()).map(([input, relation]) => [input.dataset.term, { iri: input.value.trim(), relation: relation.value }]));
+function countReuse() {
+  const now = reuseChoices(), used = S.reuse.chosen, n = Object.keys(now).length;
+  const same = n === Object.keys(used).length && Object.entries(now).every(([k, v]) => used[k] && used[k].iri === v.iri && used[k].relation === v.relation) && S.reuse.infer === (reuseMode() === "infer");
+  $("reuseCount").textContent = same ? (n ? `${n} in use` : "None in use yet") : `${n} filled in, not in use as shown`;
+}
+async function applyReuse(choices) {
+  working($("reuseStatus"), "Updating the ontology and the mapping…");
+  try { await api("/api/reuse/apply", { choices, infer: reuseMode() === "infer" }); await refreshOnto(); await reuse({}); const n = Object.keys(S.reuse.chosen).length;
+    fill($("reuseStatus"), el("div", { class: "status ok" }, n ? `${n} cross-references in use. See them, the R2RML mapping and the inference rules above.` : "No cross-references are in use.")); }
+  catch (e) { failed($("reuseStatus"), e); }
+}
+async function refreshOnto() { S.ontoLoaded = false; await loadOnto(); }
+
+// ---- publishing in Virtuoso ------------------------------------------------------------
+const ENGINE_NAMES = {
+  macros: ["Macro library", "Finds rows by shared terms alone. The best choice over RDF Views."],
+  spin: ["Macro library, compiled from SPIN rules", "Finds shared classes and properties, but only in a query that also names your own class. No inverses."],
+  shacl: ["Macro library, compiled from SHACL rules", "Virtuoso turns these into SPIN rules, so they too work only in a query that also names your own class. No inverses."],
+  builtin: ["Built-in rules (RDFS and OWL)", "Over RDF Views they follow inverses only. Over stored RDF they do everything."],
+};
+const stepList = (steps) => el("div", {}, ...steps.map((s) => el("div", { class: "stage" }, el("span", { class: "badge " + (s.status === "done" ? "ok" : "bad") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
+const link = (href, text) => /^https?:/.test(href) ? el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text || href) : el("code", {}, text || href);
+function resetViews() { fill($("viewsStatus")); fill($("viewsPlanBox")); fill($("viewsResult")); }
+async function planViews() {
+  resetViews(); working($("viewsStatus"), "Asking Virtuoso to compile the mapping…");
+  try {
+    const p = await api("/api/views/plan", {}); fill($("viewsStatus"));
+    if (p.published) return fill($("viewsPlanBox"), el("p", {}, "RDF Views made by this demo are published under ", el("code", {}, p.base), "."), removeButton(p.base));
+    const engine = el("select", { id: "engine", "aria-describedby": "engineNote" }, ...p.engines.map((k) => el("option", { value: k }, ENGINE_NAMES[k][0])), el("option", { value: "", selected: !p.infer }, "None"));
+    const engineNote = el("div", { class: "hint", id: "engineNote" });
+    const explain = () => { engineNote.textContent = engine.value ? ENGINE_NAMES[engine.value][1] : p.infer ? "The shared terms will not find anything: the mapping leaves them to inference." : "Not needed: the mapping has the shared terms itself."; };
+    engine.addEventListener("change", explain); explain();
+    const open = el("input", { type: "checkbox", id: "openTables" }), blocked = p.collisions.length > 0;
+    const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value) }, "Publish");
+    open.addEventListener("change", () => { go.disabled = blocked || !open.checked; });
+    fill($("viewsPlanBox"),
+      blocked ? el("div", { class: "status err" }, p.collisions.join(" ") + " Choose another base IRI above.") : null,
+      el("p", {}, `${p.classes} classes, ${p.reused} cross-references. Publishing adds three graphs to this server: `, el("code", {}, p.graphs.data), " (the live rows), ", el("code", {}, p.graphs.ontology), " and ", el("code", {}, p.graphs.mapping), "."),
+      el("details", {}, el("summary", {}, "The quad maps Virtuoso will create"), el("pre", {}, p.quadMaps)),
+      p.engines.length ? el("div", {}, el("label", { for: "engine" }, "Inference rules ", el("span", { class: "sub" }, `(${p.rules} shared terms, by what this server supports)`)), engine, engineNote) : null,
+      p.privateTables.length ? el("div", { class: "note derived", style: "margin-top:12px" }, el("b", {}, "This makes data public. "),
+        `The server's SPARQL endpoint cannot read ${p.privateTables.length} of these tables now. Publishing lets anyone who can reach that endpoint read them:`,
+        el("details", {}, el("summary", {}, "Tables"), el("ul", {}, ...p.privateTables.map((t) => el("li", {}, t)))),
+        el("label", { class: "inline", for: "openTables" }, open, "Let the public SPARQL account read these tables")) : null,
+      el("div", { class: "row", style: "margin-top:10px" }, go));
+  } catch (e) { failed($("viewsStatus"), e); }
+}
+async function publishViews(base, openTables, engine) {
+  fill($("viewsPlanBox")); working($("viewsStatus"), "Publishing…");
+  try {
+    const r = await api("/api/views/publish", { base, openTables, engine });
+    fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : "err") }, r.published ? "Published." : "Not published. What had been made was removed again."));
+    fill($("viewsResult"), stepList(r.steps),
+      r.trials.length ? [el("h2", { style: "margin-top:16px" }, "Asked in shared terms"), ...r.trials.map((t) => el("div", { class: "trial" },
+        el("div", {}, el("span", { class: "badge " + (t.ok ? "ok" : "bad") }, t.ok ? "ok" : "wrong"), ` ${t.found} found with the rules, ${t.without} without. Your own terms give ${t.expected}. `, link(t.url, "Run it")), el("pre", {}, t.query)))] : null,
+      r.entities.some((e) => e.iri) ? [el("h2", { style: "margin-top:16px" }, "One row of each class"), el("ul", {}, ...r.entities.map((e) => el("li", {}, e.term + ": ", e.iri ? link(e.iri) : "no rows")))] : null,
+      r.checks.length ? el("details", {}, el("summary", {}, "How the IRIs answered"), el("ul", {}, ...r.checks.map((c) => el("li", {}, el("span", { class: "badge " + (c.ok ? "ok" : "bad") }, c.ok ? "ok" : "failed"), ` ${c.iri} to ${c.as}: ${c.detail}`)))) : null,
+      r.published ? removeButton(base) : null);
+  } catch (e) { failed($("viewsStatus"), e); }
+}
+const removeButton = (base) => el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: async () => {
+  fill($("viewsPlanBox")); fill($("viewsResult")); working($("viewsStatus"), "Removing…");
+  try { const r = await api("/api/views/remove", { base }); fill($("viewsStatus"), el("div", { class: "status " + (r.removed ? "ok" : "err") }, r.removed ? "Removed. The tables were not touched." : "Some of it could not be removed.")); fill($("viewsResult"), stepList(r.steps)); }
+  catch (e) { failed($("viewsStatus"), e); }
+} }, "Remove these RDF Views"));
+
 const ossieKind = () => document.querySelector("input[name=ossieDoc]:checked").value;
 function showOssieDoc() { $("ossieText").textContent = (S.ossieDocs || {})[ossieKind()] || ""; }
 function applyBase() { S.base = $("baseIri").value.trim(); S.ontoLoaded = false; loadOnto(); }
 function showOntoKind(kind) {
   for (const b of document.querySelectorAll("#ontoKinds button")) b.setAttribute("aria-selected", b.dataset.kind === kind ? "true" : "false");
   $("ontoOssie").hidden = kind !== "ossie"; $("ontoOwl").hidden = kind !== "owl";
+  // A recording has neither, so the replay does not offer what it cannot do.
+  $("reuseCard").hidden = kind !== "owl" || !S.onto || S.onto.publishable === undefined;
+  $("viewsCard").hidden = kind !== "owl" || !S.onto || !S.onto.publishable;
+  if (!$("reuseCard").hidden && !S.reuse) reuse({});
 }
 const download = (name, text, type) => { const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name }); document.body.append(a); a.click(); a.remove(); };
 const copyButton = (id, get) => $(id).addEventListener("click", async () => { const b = $(id), t = b.textContent; try { await navigator.clipboard.writeText(get()); b.textContent = "Copied"; } catch (_) { b.textContent = "Copy failed"; } setTimeout(() => (b.textContent = t), 1500); });
@@ -703,12 +882,19 @@ $("sql").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.
 $("run").addEventListener("click", runQuery);
 $("resetSql").addEventListener("click", () => { if (S.sampleSql) { $("sql").value = S.sampleSql; S.sqlDirty = false; } });
 copyButton("copyTtl", () => S.ttl); copyButton("copyOssie", () => (S.ossieDocs || {})[ossieKind()] || "");
-$("downloadTtl").addEventListener("click", () => download(rdfKind() === "r2rml" ? (byQuery() ? "r2rml-mapping-sql-query.ttl" : "r2rml-mapping.ttl") : "rdf-ontology.ttl", S.ttl, "text/turtle"));
+$("downloadTtl").addEventListener("click", () => download({ ontology: "rdf-ontology.ttl", r2rml: byQuery() ? "r2rml-mapping-sql-query.ttl" : "r2rml-mapping.ttl", links: "cross-references.ttl",
+  rules: ruleForm() === "macros" ? "inference-rules-macros.rq" : `inference-rules-${ruleForm()}.ttl` }[rdfKind()], S.ttl, rdfKind() === "rules" && ruleForm() === "macros" ? "text/plain" : "text/turtle"));
 $("applyBase").addEventListener("click", applyBase);
+const addOntology = async () => { const iri = $("reuseIri").value.trim(); if (iri && await reuse({ add: iri }, "Reading " + iri + "…")) $("reuseIri").value = ""; };
+$("reuseAdd").addEventListener("click", addOntology);
+$("reuseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") addOntology(); });
+$("reuseApply").addEventListener("click", () => applyReuse(reuseChoices()));
+$("reuseClear").addEventListener("click", () => applyReuse({}));
+$("viewsPlan").addEventListener("click", planViews);
 $("baseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") applyBase(); });
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml"));
 $("ontoKinds").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showOntoKind(b.dataset.kind); });
-document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); if (e.target.name === "rdfDoc" || e.target.name === "r2rmlRows") showRdfDoc(); });
+document.addEventListener("change", (e) => { if (e.target.name === "ossieDoc") showOssieDoc(); if (["rdfDoc", "r2rmlRows", "ruleForm"].includes(e.target.name)) showRdfDoc(); });
 applyTheme();   // now that the button exists, label it
 $("themeToggle").addEventListener("click", () => {
   savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

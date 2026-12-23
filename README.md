@@ -11,7 +11,8 @@ The connector itself, and its documentation, are in that repository; this reposi
 ## Setup
 
 1. Get the connector: clone [Auto-Ontology](https://github.com/NVIDIA/auto-ontology), install it with the `odbc` extra
-   (`uv sync --extra odbc`), and note the path of that environment's `python`.
+   (`uv sync --extra odbc`), and note the path of that environment's `python`. Add rdflib, which the demo uses to read
+   ontologies: `uv pip install --python <that python> "rdflib>=7"`.
 2. Optional, macOS with iODBC: build a pyodbc linked against iODBC with `PY=<that python> scripts/build_pyodbc_iodbc.sh`
    and point `IODBC_PYODBC` at its output.
 3. Run it:
@@ -70,7 +71,9 @@ See Setup above for how to start it.
 - **Ingest stages not run.** After reading the catalog, ingestion writes it to a relational and vector store. Auto-Ontology
   currently uses PostgreSQL with pgvector. Virtuoso, reached through ODBC, could fill the same role with its
   [native vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/), live at
-  [vec.demo.openlinksw.com](https://vec.demo.openlinksw.com/sparql), but Auto-Ontology has no storage backend for it yet.
+  [vec.demo.openlinksw.com](https://vec.demo.openlinksw.com/sparql). A Virtuoso vector store for Auto-Ontology is on
+  [a branch of OpenLink's fork](https://github.com/OpenLinkSoftware/auto-ontology/tree/feat/virtuoso-vector-store), not in
+  Auto-Ontology itself.
 - **Draft ontology** has two views. *1 · Ossie Ontology* is what Auto-Ontology stores
   (relational rows in its PostgreSQL database, exchanged as Ossie YAML). *2 · RDF
   Ontology* is **not** stored by Auto-Ontology: the demo generates it on demand, as an
@@ -92,10 +95,10 @@ against, so they are not in this repository; check a built page before sharing i
 The RDF Ontology tab has two documents: the ontology, and an [R2RML](https://www.w3.org/TR/r2rml/) mapping, the W3C's
 language for describing relational tables as RDF. The mapping ties the tables of the chosen catalog and schema to the
 ontology's own terms, so any R2RML processor that can reach the database can produce or query the data as RDF. The demo
-writes the two documents and nothing else; it does not load them anywhere.
+does not load them anywhere by itself; for Virtuoso it can, when asked (see "RDF Views in Virtuoso").
 
-- **Base IRI.** Both documents name everything under one address, which starts as a placeholder at `example.com`. Set
-  your own before publishing. A row of `Orders` becomes `<base>Orders/10248#this`, and a term `<base>ontology#Orders`.
+- **Base IRI.** Both documents name everything under one address. It starts as a placeholder at `example.com`, or for a
+  Virtuoso source as a folder on that server, which can then serve it. Set your own before publishing. A row of `Orders` becomes `<base>Orders/10248#this`, and a term `<base>ontology#Orders`.
 - **Table or SQL query.** R2RML can bind a class to a table by name (`rr:tableName`) or to a query (`rr:sqlQuery`), and the
   page writes either. The two say the same thing about the same rows. The queries select the columns the mapping uses, in
   the database's own SQL, and are a starting point for filtering, joining or computing: keep the column names the mapping
@@ -116,6 +119,90 @@ ontology, but not run through a processor. There the generated queries were run 
 the columns the mapping needs on Virtuoso, SQL Server, Oracle and PostgreSQL. On Informix 11 of 12 did;
 the other reads a long text column on which the driver lost its connection. Three of the 11 read `MONEY` columns, which
 needs [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) in the connector. No MySQL mapping has been tested.
+
+## Cross-referencing shared ontologies
+
+Below the RDF Ontology, **Cross-reference with shared ontologies** takes an ontology's IRI, such as `http://schema.org/` or
+`http://xmlns.com/foaf/0.1/`. The demo server reads it (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
+classes and properties, and suggests the ones named like your own. Nothing is used until you press **Use these
+cross-references**. **Cross-references**, beside the ontology and the mapping, then shows the result as RDF.
+
+| Your term... | Class | Property | Used for inference |
+|---|---|---|---|
+| is a kind of | `rdfs:subClassOf` | `rdfs:subPropertyOf` | yes |
+| is the same as | `owl:equivalentClass` | `owl:equivalentProperty` | yes |
+| is the inverse of (links only) | | `owl:inverseOf` | yes |
+| is close to | `skos:closeMatch` | `skos:closeMatch` | no |
+
+The demo checks that an ontology you added declares the term, and that it is of the right kind. Whether it *means* the same is
+for you to judge; a shared name is only a hint.
+
+Rows can then be found by the shared terms in one of two ways:
+
+- **Write both terms in the R2RML mapping.** `:Orders` rows are also `schema:Order` rows. Standard R2RML, for any source and
+  every query. It cannot express an inverse, and does not include what the shared ontology says is above a term.
+- **Keep the mapping to your own terms, and infer the shared ones.** **Inference rules** shows the rules made from the
+  cross-references, as Virtuoso macros, SPIN or SHACL. They follow inverses and the shared ontology's hierarchy, so an Order is
+  found as a `schema:Thing` too.
+
+## RDF Views in Virtuoso
+
+If the source is Virtuoso, **Publish as Linked Data from Virtuoso** turns the mapping into RDF Views (quad maps) in that
+server. Rows stay in their tables and are read live. It is the only thing the demo ever writes to a source.
+
+1. **Review.** Virtuoso compiles the mapping and the page shows the quad maps, the three graphs that would be added, and any
+   table the public SPARQL account cannot read yet. Nothing has been changed at this point.
+2. **Publish.** Loads the mapping and the ontology, creates the quad maps, and adds the virtual directories and rewrite
+   rules that make every IRI answer. If a step fails, what was made is removed again.
+3. **Check.** One row and one ontology term are fetched over HTTP: a program must get RDF that describes them, and a browser
+   a `303` to a page about them. If inference rules were made, up to three questions in shared terms are asked too, with and
+   without the rules, and compared with the same questions in your own terms.
+4. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
+
+- **It can make data public.** The tables must be readable by the SPARQL account, so anyone who can reach the server's
+  `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.
+- **The base IRI must be on that server,** with a folder of its own. Existing graphs and virtual directories are never
+  overwritten.
+- **What it needs.** A DBA account, and a Virtuoso build with `DB.DBA.R2RML_DEREF_RULES`. Tables of other databases must be
+  attached to Virtuoso first.
+- **Left behind on removal:** the IRI and literal classes that Virtuoso names by content (`r2rml:virt02-…`), since other
+  views may share them.
+
+### Inference rules
+
+With cross-references in use, the review offers the kinds of rules this server has. They are applied as a query runs; no
+triples are added. What each can do over RDF Views, on 08.03.3335:
+
+| Kind | Made with | Over RDF Views |
+|---|---|---|
+| Macro library | `create macro library` | Everything: classes, properties, inverses and hierarchy |
+| Macro library from SPIN | `SPARQL_SPIN_GRAPH_TO_DEFSPIN` | Classes, properties and hierarchy, but only if the query also names your own class. No inverses |
+| Macro library from SHACL | `SHACL_RULES_COMPILE_GRAPH` | As from SPIN, which Virtuoso compiles it to. This build does not have it; see below |
+| Built-in | `RDFS_RULE_SET` | Inverses only. Over stored triples it follows the rest too |
+
+A query has to name the rules, or it finds nothing by the shared terms:
+
+```sparql
+define input:macro-lib <http://localhost:8890/sales/library>
+SELECT ?s FROM <http://localhost:8890/sales/data#> WHERE { ?s a <http://schema.org/Order> }
+```
+
+**SHACL** was tested on Virtuoso 07.20.3243 (19 December 2026), with rules this demo generated and a few stored triples. They
+compiled, and answered exactly as the same rules do as SPIN: classes, properties and hierarchy when the query names your own
+class, and no inverses. SHACL over RDF Views is not tested, as that server lacks the R2RML procedures publishing needs. On a
+server with graph-level security, the account needs write access to the graph `<library IRI>:spin`, or compiling is refused.
+
+After removal, Virtuoso keeps the compiled library in memory until it restarts. Only a query that names it is affected.
+
+The library is `library` under the base IRI, or `rules#` if it came from SPIN. For the built-in rules, use
+`define input:inference '<base IRI>rules'`. A macro replaces the shared term by yours, so in the same query, triples that
+use the shared term itself, in other graphs, are not found.
+
+### Tests
+
+**Tested** on Virtuoso 08.03.3335 with its `Demo` database, using Schema.org and FOAF terms: all 14 tables gave one entity
+per row, queries that use only the shared terms returned live rows, by the mapping and by each kind of rule within the limits above, and publishing, removing and publishing again left other
+RDF Views and permissions as they were. Tables without a primary key are left out, as they are in the mapping.
 
 ## License
 

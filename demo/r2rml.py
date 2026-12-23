@@ -31,6 +31,8 @@ class ClassMap:
     key: list[str]
     values: list[tuple[str, str, str]] = field(default_factory=list)  # property, column, xsd datatype
     links: list[tuple[str, str, list[tuple[str, str]]]] = field(default_factory=list)  # property, class, (child, parent) columns
+    classes: list[str] = field(default_factory=list)  # classes of other ontologies its rows also belong to
+    also: dict[str, str] = field(default_factory=dict)  # property to the property of another ontology it is also said with
 
 
 def base_iri(text: str) -> str:
@@ -104,6 +106,10 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
     *quote* is the engine's own identifier quote, which only the queries use: R2RML's column names take '"'.
     """
     mapped = {m.term for m in maps}
+
+    def predicate(m: ClassMap, prop: str) -> str:
+        return f"rr:predicate ont:{prop}" + (f", <{m.also[prop]}>" if prop in m.also else "")
+
     out = [
         "@prefix rr: <http://www.w3.org/ns/r2rml#> .",
         "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
@@ -117,12 +123,12 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
         parts = [
             f"map:{m.term} a rr:TriplesMap",
             f"    rr:logicalTable [ {rows} ]",
-            f"    rr:subjectMap [ rr:template {_text(subject)} ; rr:class ont:{m.term} ]",
+            f"    rr:subjectMap [ rr:template {_text(subject)} ; rr:class {', '.join([f'ont:{m.term}', *(f'<{c}>' for c in m.classes)])} ]",
         ]
         for prop, column, datatype in m.values:
-            # Without rr:datatype a string column gives a plain literal, which is xsd:string.
-            typed = "" if datatype == "xsd:string" else f" ; rr:datatype {datatype}"
-            parts.append(f"    rr:predicateObjectMap [ rr:predicate ont:{prop} ; rr:objectMap [ rr:column {_text(column_name(column, identifier_case))}{typed} ] ]")
+            # Without rr:datatype a string column gives a plain literal, which is xsd:string, and others their own type.
+            typed = "" if datatype in ("", "xsd:string") else f" ; rr:datatype {datatype}"
+            parts.append(f"    rr:predicateObjectMap [ {predicate(m, prop)} ; rr:objectMap [ rr:column {_text(column_name(column, identifier_case))}{typed} ] ]")
         for prop, target, columns in m.links:
             if target not in mapped:
                 continue
@@ -130,6 +136,6 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
                 f"rr:joinCondition [ rr:child {_text(column_name(child, identifier_case))} ; rr:parent {_text(column_name(parent, identifier_case))} ]"
                 for child, parent in columns
             )
-            parts.append(f"    rr:predicateObjectMap [ rr:predicate ont:{prop} ; rr:objectMap [ rr:parentTriplesMap map:{target} ; {joins} ] ]")
+            parts.append(f"    rr:predicateObjectMap [ {predicate(m, prop)} ; rr:objectMap [ rr:parentTriplesMap map:{target} ; {joins} ] ]")
         out += [" ;\n".join(parts) + " .", ""]
     return "\n".join(out)

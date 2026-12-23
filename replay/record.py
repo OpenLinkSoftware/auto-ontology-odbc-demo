@@ -54,5 +54,6 @@ for sql in sorted(q for q in queries if q):
     rec["query"][sql.strip()] = safe("/api/query", {"sql": sql, "timeout": d.get("timeout", 20), "limit": d.get("limit", 100)})
 rec["extract"] = call("/api/extract", {})
 rec["ontology"] = call("/api/ontology", {})
+rec["ontology"].pop("publishable", None)  # the replay cannot reuse or publish, so the page must not offer to
 pathlib.Path(a.out).write_text(json.dumps(rec))
 print("recorded:", {k: (len(v) if hasattr(v, "__len__") else 1) for k, v in rec.items()})
