@@ -11,12 +11,13 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+import naming
 import r2rml
 from ontologies import Ontology
 
 # The words that begin the columns of each kind of thing, and what one of those columns must be for there to be a thing.
 ROLES = {"person": ("contact", "person", "owner", "manager", "representative"), "organization": ("company", "organization", "organisation", "employer")}
-NAMING = {"name", "first name", "last name", "full name", "family name", "given name", ""}
+NAMING = {"name", "first name", "last name", "full name", ""}
 # Columns that either of the two could have.
 SHARED = re.compile(r"\b(phone|telephone|mobile|fax|e ?mail|address|street|city|region|state|postal|zip|country|home ?page|web ?site|url)\b")
 
@@ -46,27 +47,31 @@ def find(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> list[Finding
     for m in maps:
         if not m.key or m.is_a:
             continue
-        names = {p: _words(p.removeprefix(m.term + "_")) for p, column, _ in m.values if column not in m.key}
+        read = naming.columns(m.term, [p.removeprefix(m.term + "_") for p, *_ in m.values])
+        names = {p: read[p.removeprefix(m.term + "_")] for p, column, _ in m.values if column not in m.key}
         groups: dict[str, tuple[str, dict[str, str]]] = {}
         for kind, roles in ROLES.items():
             for role in roles:
                 mine = {p: n[len(role):].strip() for p, n in names.items() if n == role or n.startswith(role + " ")}
                 if any(rest in NAMING for rest in mine.values()) and kind not in groups:
                     groups[kind] = (role, mine)
-        own_names = [p for p, n in names.items() if n in ("first name", "last name")]
+        usual, plain = naming.usually(m.term), [p for p, n in names.items() if n == "name"]
+        own_names = [p for p, n in names.items() if n in ("first name", "last name", "full name")] or (plain if usual == "person" else [])
         if len(groups) == 2:
             # Which one a row is by itself: a person if it has a person's name of its own, else the company.
-            own = "person" if own_names else "organization"
+            own = "person" if own_names or usual == "person" else "organization"
         elif own_names and "organization" in groups:
             own = "person"
+        elif plain and "person" in groups and usual in ("organization", "either"):  # a supplier's name, and who to contact there
+            own, own_names = "organization", plain
         else:
             continue
         part = "organization" if own == "person" else "person"
         word, mine = groups[part]
-        naming = next(p for p, rest in mine.items() if rest in NAMING)
-        own_word = groups[own][0] if own in groups else "person"
+        names_it = next(p for p, rest in mine.items() if rest in NAMING)
+        own_word = groups[own][0] if own in groups else "person" if own == "person" else "company"
         own_naming = next((p for p, rest in groups[own][1].items() if rest in NAMING), "") if own in groups else own_names[0]
-        out.append(Finding(m.term, own, own_word, part, word, tuple(mine), naming, own_naming,
+        out.append(Finding(m.term, own, own_word, part, word, tuple(mine), names_it, own_naming,
                            tuple(p for p, n in names.items() if p not in mine and SHARED.search(n))))
     return out
 

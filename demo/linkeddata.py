@@ -242,6 +242,43 @@ def shared_graph(quad_maps: str) -> str:
     return quad_maps.replace(" option (exclusive)", "")
 
 
+COUNT_S = 20  # for a table whose size Virtuoso has not recorded
+
+
+def nearly_empty(remote: Remote, tables: list[str]) -> list[str]:
+    """Those of *tables* that live in another database and that Virtuoso takes to have no row, or one.
+
+    Joining views of such a table can crash the server (seen on 08.03.3335), whatever the table really holds. Virtuoso goes by the
+    size it has recorded. If there is none it will soon record what COUNT(*) says, which for SQLite is always 0, so that is asked here.
+    """
+    asked = {t.replace('"', "").casefold(): t for t in tables}
+    frame = remote.db.execute("SELECT RT_NAME, (SELECT MAX(CAST(CS_N_ROWS AS INTEGER)) FROM DB.DBA.SYS_COL_STAT WHERE CS_TABLE = RT_NAME) FROM DB.DBA.SYS_REMOTE_TABLE")
+    out = []
+    for name, recorded in frame.itertuples(index=False):
+        name = str(name).rstrip("\x00")
+        if name.casefold() not in asked:
+            continue
+        rows = None if recorded is None or recorded != recorded else int(recorded)  # not a number, where nothing is recorded
+        if rows is None:
+            quoted = ".".join('"' + p.replace('"', '""') + '"' for p in name.split(".", 2))
+            try:
+                rows = int(remote.db.execute(f"SELECT COUNT(*) FROM {quoted}", timeout_s=COUNT_S).iloc[0, 0])
+            except Exception:  # noqa: BLE001 - too many to count in time, or not to be read: publishing will tell
+                continue
+        if rows <= 1:
+            out.append(name)
+    return sorted(out)
+
+
+def refuse_nearly_empty(remote: Remote, tables: list[str]) -> None:
+    found = nearly_empty(remote, tables)
+    if found:
+        one = len(found) == 1
+        raise LinkedDataError(f"Not published, to protect the server: Virtuoso takes {', '.join(found[:5])}{f' and {len(found) - 5} more' if len(found) > 5 else ''} to have "
+                              f"no rows, or only one. A fault in Virtuoso can then stop the whole server when the views are queried. {'It is' if one else 'They are'} read from another "
+                              f"database, and for SQLite this figure is always 0, whatever {'the table holds' if one else 'the tables hold'}. Leave {'it' if one else 'them'} out, or copy {'it' if one else 'them'} into Virtuoso.")
+
+
 def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, classes: list[str], tables: list[str],
             rules: list[inference.Rule] | None = None, written: dict[str, str] | None = None) -> Plan:
     """Compile the mapping and report what publishing would do. Leaves nothing behind."""
@@ -249,6 +286,7 @@ def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, c
     lacking = missing(remote)
     if lacking:
         raise LinkedDataError("This Virtuoso server lacks " + ", ".join(lacking) + ". Publishing needs a build whose R2RML support makes rewrite rules.")
+    refuse_nearly_empty(remote, tables)
     quad_maps = compile_mapping(remote, names, mapping_ttl)
     return Plan(names, ontology_ttl, mapping_ttl, quad_maps, classes, _private(remote, tables), tables, _collisions(remote, names), rules or [],
                 [engine for engine, procedure in ENGINES.items() if has(remote, procedure)] if rules else [], written or {})

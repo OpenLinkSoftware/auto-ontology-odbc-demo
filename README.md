@@ -51,8 +51,8 @@ ODBC_FILEDSN_DIRS="$HOME/dsn" ODBC_ALLOWED_DRIVERS="OpenLink Virtuoso ODBC Drive
 
 ## Interactive demo (iODBC)
 
-The page is one path of five steps: **Connect, Choose, Draft, Cross-reference, Publish** (or Export, for a source other than
-Virtuoso). Each has one main button, and any step can be returned to. **Detail**, at the top right, sets how much is shown:
+The page is one path of five steps: **Connect, Choose, Draft, Cross-reference, Publish**, whatever
+database the tables are in. Each has one main button, and any step can be returned to. **Detail**, at the top right, sets how much is shown:
 
 | Level | Shows |
 |---|---|
@@ -133,8 +133,8 @@ language for describing relational tables as RDF. The mapping ties the tables of
 ontology's own terms, so any R2RML processor that can reach the database can produce or query the data as RDF. The demo
 does not load them anywhere by itself; for Virtuoso it can, when asked (see "RDF Views in Virtuoso").
 
-- **Base IRI.** Both documents name everything under one address. It starts as a placeholder at `example.com`, or for a
-  Virtuoso source as a folder on that server, which can then serve it. Set your own before publishing. A row of `Orders` becomes `<base>Orders/10248#this`, and a term `<base>ontology#Orders`.
+- **Base IRI.** Both documents name everything under one address. It starts as a placeholder at `example.com`, and moves to
+  a folder on the Virtuoso server once that is known, which can then serve it. Set your own before publishing. A row of `Orders` becomes `<base>Orders/10248#this`, and a term `<base>ontology#Orders`.
 - **Table or SQL query.** R2RML can bind a class to a table by name (`rr:tableName`) or to a query (`rr:sqlQuery`), and the
   page writes either. The two say the same thing about the same rows. The queries select the columns the mapping uses, in
   the database's own SQL, and are a starting point for filtering, joining or computing: keep the column names the mapping
@@ -185,14 +185,18 @@ for you to judge; a shared name is only a hint.
 
 Each row of `Customers` is a company and a person to contact there, and one class cannot be both. With an ontology added that has
 classes for people and organizations, such as FOAF or Schema.org, the step points such tables out and shows a real row. It goes by
-column names (`ContactName` beside `CompanyName`), as the data cannot show it. Nothing changes unless you choose **Keep them as two**. Without an
+column names (`ContactName` beside `CompanyName`), as the data cannot show it. The names are first read as plain words, so it works
+the same for any source: Informix's `fname`, `lname` and `company`, run-together names such as `contactname`, and names with a code in
+front such as TPC-H's `C_NAME` all count. The suggested matches use the same reading, so `lname` is offered `schema:familyName`. The table's
+name helps where the columns do not say enough: a supplier's `name` is a company's. Nothing changes unless you choose **Keep them as two**. Without an
 answer, **Next** stops once to ask, for all such tables together, as their contacts would otherwise go unmatched. If split:
 
 - The contact's columns move to a class of its own, `:CustomersContact`, linked by `:Customers_contact`. At the Detailed level you can
   move others with them, such as `Phone`; otherwise they stay with the company.
 - A contact is named from the row's own key, `CustomersContact/ALFKI#this`. Two rows with the same contact name are kept as two
   people. Rows without one get none.
-- Whether the contact works for the company (`schema:employee`) is asked, not assumed.
+- Whether the contact works for the company (`schema:employee`), or the person for the one named (`schema:worksFor`), is asked, not
+  assumed.
 
 It works the other way too, for people whose rows name their company. It appears in the RDF ontology, mapping, rules and RDF Views; the
 Ossie documents keep one term for a table.
@@ -225,8 +229,8 @@ from the mapping.
 
 ## RDF Views in Virtuoso
 
-If the source is Virtuoso, **Publish as Linked Data from Virtuoso** turns the mapping into RDF Views (quad maps) in that
-server. Rows stay in their tables and are read live. It is the only thing the demo ever writes to a source.
+**Publish the RDF Views** turns the mapping into RDF Views (quad maps) in a Virtuoso server. Rows stay in their tables and are
+read live. The source may be that server itself, or any other database that it can reach; see the next section.
 
 1. **Review.** Virtuoso compiles the mapping and the page shows the quad maps, the three graphs that would be added, and any
    table the public SPARQL account cannot read yet. Nothing has been changed at this point.
@@ -249,10 +253,36 @@ server. Rows stay in their tables and are read live. It is the only thing the de
   `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.
 - **The base IRI must be on that server,** with a folder of its own. Existing graphs and virtual directories are never
   overwritten.
-- **What it needs.** A DBA account, and a Virtuoso build with `DB.DBA.R2RML_DEREF_RULES`. Tables of other databases must be
-  attached to Virtuoso first.
+- **What it needs.** A DBA account, and a Virtuoso build with `DB.DBA.R2RML_DEREF_RULES`. Tables of other databases are
+  attached to Virtuoso first, as described below.
+- **Attached tables that Virtuoso takes to be empty are refused.** Virtuoso 08.03.3335 can crash, taking the whole server down, when views
+  of a table in another database are joined and it has 0 or 1 rows recorded for that table. The check is made on review and again on
+  publishing. It goes by what Virtuoso has recorded, not what the table holds: for SQLite it records 0 for every table, so tables
+  attached from SQLite cannot be published for now. Leave them out, or copy them into Virtuoso. Views that are already published are not
+  touched, but the page says so and offers to remove them. A Virtuoso view that itself reads such a table is not noticed.
 - **Left behind on removal:** the IRI and literal classes that Virtuoso names by content (`r2rml:virt02-…`), since other
   views may share them.
+
+### Tables in another database
+
+The views are always made in Virtuoso, so if the tables are in Informix, PostgreSQL, SQL Server or any other ODBC source, the Publish
+step first asks which Virtuoso server to use. It starts with the local one if its credential is stored. Then
+**Let Virtuoso read these tables** attaches them there, and publishing goes on as for Virtuoso's own.
+
+- **The DSN must exist on Virtuoso's machine,** under the same name, as that server makes the connection. The page says so if it
+  does not. A source opened by a File DSN or a direct driver connection cannot be published.
+- **Virtuoso keeps the login,** because it reads the rows whenever it is asked. The page says which login before you agree. The
+  stored local credential is never passed on to another server.
+- **Tables you attached before are used as they are,** if they have the columns the mapping needs. New ones are called
+  `<dsn>.<schema>.<table>`; a name already in use is left alone.
+- **The mapping to download is still the source's.** Only the copy Virtuoso compiles has the attached tables' names, in its
+  queries too.
+- **Detaching.** At the Detailed level, **Detach the tables this demo attached** takes away the links and the login the demo added,
+  and never what was there before. It works in a later session too. Tables that published views read are kept.
+  Nothing changes in the source.
+
+Attaching takes about four seconds a table on Informix. Tested from Virtuoso 08.03.3335 with Informix (customers, orders, items and states).
+Tables from SQLite can be attached, but see above for why they are not published.
 
 ### Inference rules
 

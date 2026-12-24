@@ -568,5 +568,5 @@ def test_publishing_is_for_virtuoso_only(monkeypatch: pytest.MonkeyPatch) -> Non
     session.db = type("Db", (), {"dbms_name": "PostgreSQL"})()
     monkeypatch.setattr(server, "SESSION", session)
     for call in (server.api_views_plan, server.api_views_publish, server.api_views_remove):
-        with pytest.raises(server.ApiError, match="feature of Virtuoso"):
+        with pytest.raises(server.ApiError, match="Choose the server to make them in"):
             call({"base": BASE})

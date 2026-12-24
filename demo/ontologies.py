@@ -21,6 +21,7 @@ from urllib.parse import urldefrag, urlsplit
 from rdflib import DCTERMS, OWL, RDF, RDFS, XSD, Graph, Literal, URIRef
 from rdflib.namespace import DC, SKOS
 
+import naming
 import r2rml
 
 MAX_BYTES = 20_000_000
@@ -288,7 +289,7 @@ def fits(kind: str, term: Term) -> bool:
 # Column names that mean a term called something else. Tried after the name itself, and only where the term applies.
 ALIASES = {
     "phone": ("telephone",), "homephone": ("telephone", "phone"), "fax": ("faxNumber",), "title": ("jobTitle",),
-    "titleofcourtesy": ("honorificPrefix", "title"), "firstname": ("givenName",), "lastname": ("familyName",), "companyname": ("name",),
+    "titleofcourtesy": ("honorificPrefix", "title"), "firstname": ("givenName",), "lastname": ("familyName",), "fullname": ("name",), "companyname": ("name",), "company": ("name",), "organizationname": ("name",), "organization": ("name",),
 }
 # Terms whose name misleads, why, and the columns they do suit.
 MISLEADING = {
@@ -312,15 +313,15 @@ def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> tuple[dic
         names.append(named)
     out: dict[str, list[dict[str, str]]] = {}
     gaps: dict[str, list[str]] = {}
-    people = {m.term for m in maps if m.is_a == "person"}
+    apart = {m.term: m.is_a for m in maps if m.is_a}
     for m in maps:
         own = targets([m])
-        found = [_suggest_one(m, own, o, named, None, people) for o, named in zip(ontologies, names)]
+        found = [_suggest_one(m, own, o, named, None, apart) for o, named in zip(ontologies, names)]
         # What one ontology shows the rows to be holds for the others too.
         told = next(((kind, o.prefix or o.title) for (kind, _, _), o in zip(found, ontologies) if kind), None)
         for (kind, matches, no), o, named in zip(found, ontologies, names):
             if kind is None and told:
-                _, matches, no = _suggest_one(m, own, o, named, told, people)
+                _, matches, no = _suggest_one(m, own, o, named, told, apart)
             for term, match in matches.items():
                 out.setdefault(term, []).append(match)
             for term, why in no.items():
@@ -329,7 +330,7 @@ def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> tuple[dic
 
 
 def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontology, named: dict[str, list[Term]],
-                 told: tuple[Term, str] | None = None, people: set[str] | None = None) -> tuple[Term | None, dict[str, dict[str, str]], dict[str, str]]:
+                 told: tuple[Term, str] | None = None, apart: dict[str, str] | None = None) -> tuple[Term | None, dict[str, dict[str, str]], dict[str, str]]:
     """What the rows of *m* are in *ontology*, a match for each of its terms, and why there is none for others."""
     out: dict[str, dict[str, str]] = {}
     gaps: dict[str, str] = {}
@@ -342,9 +343,12 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
                 todo += ontology.terms[now].above
         return seen
 
+    plain = naming.columns(m.term, [t["name"] for t in own if t["kind"] == "datatype"])
+
     def candidates(target: dict[str, str]) -> list[Term]:
         name, table = _same(target["name"]), _same(m.term)
-        names = [name, *([name.removeprefix(table)] if target["kind"] != "class" else []), *(_same(a) for a in ALIASES.get(name, ()))]
+        read = _same(plain[target["name"]]) if target["kind"] == "datatype" else name
+        names = [name, *([name.removeprefix(table)] if target["kind"] != "class" else []), read, *(_same(a) for n in dict.fromkeys((name, read)) if target["kind"] == "datatype" for a in ALIASES.get(n, ()))]
         found = [t for n in dict.fromkeys(names) if n for t in named.get(n, []) if fits(target["kind"], t)]
         return list({t.iri: t for t in found}.values())
 
@@ -365,8 +369,11 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
         ranked = sorted(votes.items(), key=lambda v: -len(v[1]))
         if ranked and len(ranked[0][1]) > 1 and (len(ranked) == 1 or len(ranked[1][1]) < len(ranked[0][1])):
             kind, why = ontology.terms[ranked[0][0]], "it has " + ", ".join(ranked[0][1][:3])
-    if kind is None and any(re.match(r"(company|organi[sz]ation)", _same(t["name"])) for t, _ in columns.values()):
+    says = [plain[t["name"]] for t, _ in columns.values() if t["kind"] == "datatype"]
+    if kind is None and not {"first name", "last name"} & set(says) and any(re.match(r"(company|organization)\b", n) for n in says):
         kind, why = next((t for t in named.get("organization", []) if t.kind == "class"), None), "it has a company name"
+    if kind is None and (usual := naming.usually(m.term)) in ("person", "organization"):
+        kind, why = next((t for t in named.get(usual, []) if t.kind == "class"), None), f"the table is called {m.term}"
     if kind is None and told:
         kind, why = next((t for t in named.get(_same(local_name(told[0].iri)), []) if t.kind == "class"), None), f"the same as in {told[1]}"
     if kind is not None:
@@ -375,6 +382,8 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
     label = ontology.prefix or ontology.title
     for own_term, (target, terms) in columns.items():
         no = []
+        if kind and _same(local_name(kind.iri)) == "person" and re.match(r"(company|organization)\b", plain.get(target["name"], "")):
+            terms = [t for t in terms if _same(local_name(t.iri)) != "name"]  # the company's name is not the person's
         for term in terms:
             misleads, except_for = MISLEADING.get(term.iri, ("", ()))
             if misleads and _same(target["name"]) not in except_for:
@@ -389,12 +398,13 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
                 no.append(f"{label}:{local_name(term.iri)} is for {applies}" + (f", not {local_name(kind.iri)}" if kind else ""))
         if no:
             gaps[own_term] = no[0]
-    # A contact may work for the company or not. That is asked, not assumed.
+    # A contact may work for the company or not, and a person for the one their row names. That is asked, not assumed.
     for prop, to, _ in m.links:
-        if kind and prop not in out and people is not None and to in people:
-            works = next((t for t in named.get("employee", []) if fits("object", t) and is_a & set(t.applies)), None)
+        if kind and prop not in out and apart and m.is_a and to in apart:
+            called, question = ("employee", "is this someone working for them?") if apart[to] == "person" else ("worksfor", "is this who they work for?")
+            works = next((t for t in named.get(called, []) if fits("object", t) and is_a & set(t.applies)), None)
             if works:
-                out[prop] = {"iri": works.iri, "why": "only if they work there", "ask": "yes"}
+                out[prop] = {"iri": works.iri, "why": "only if they work there", "ask": "yes", "question": question}
                 gaps.pop(prop, None)
     return kind, out, gaps
 
