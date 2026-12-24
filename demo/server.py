@@ -1583,6 +1583,8 @@ def api_edit(body: dict[str, Any]) -> dict[str, Any]:
                 _publishing(lambda _s, remote: {"quadMaps": linkeddata.compile_mapping(remote, linkeddata.Names(base), edits.without_double(text))})
         else:
             edits.parse(text)
+        if doc != "macros" and (blank := tbox.blank_nodes(text)):
+            warnings = [*warnings, f"It has {blank} blank {'node' if blank == 1 else 'nodes'}, which cannot be looked up or linked to. Give {'it an IRI' if blank == 1 else 'them IRIs'}."]
     except edits.EditError as exc:
         raise ApiError(str(exc), 400, f"line {exc.line}" if exc.line else "EditError") from exc
     except (ontologies.OntologyError, linkeddata.LinkedDataError) as exc:

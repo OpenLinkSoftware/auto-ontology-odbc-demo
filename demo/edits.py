@@ -107,7 +107,7 @@ def read_mapping(text: str, base: str, *, dialect: str, read_only: Callable[[str
         source = graph.value(m, RR.logicalTable)
         table, query = graph.value(source, RR.tableName), graph.value(source, RR.sqlQuery)
         if (table is None) == (query is None):
-            raise EditError(f"{name} needs either an rr:tableName or an rr:sqlQuery.", line_of(text, f":{name} "))
+            raise EditError(f"{name} needs either an rr:tableName or an rr:sqlQuery.", line_of(text, f":{str(source).rsplit('#', 1)[-1]} a ") or line_of(text, f":{name} "))
         if query is not None:
             at = line_of(text, *[x.strip() for x in str(query).splitlines() if x.strip()][:1])
             ok, why = read_only(str(query), dialect)

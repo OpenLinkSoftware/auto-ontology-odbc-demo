@@ -10,11 +10,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from rdflib import OWL, RDF, RDFS, Graph, URIRef
+from rdflib import OWL, RDF, RDFS, BNode, Graph, URIRef
 
 import r2rml
 
-PREFIXES = {"skos": "http://www.w3.org/2004/02/skos/core#", "schema": "http://schema.org/"}
+PREFIXES = {"rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#", "skos": "http://www.w3.org/2004/02/skos/core#", "schema": "http://schema.org/"}
 # What the generators say when they have nothing to say.
 _EMPTY = re.compile(r"^(\{|Business entity represented by|The \w+ described in rows of )")
 
@@ -54,6 +54,21 @@ def _descriptions(maps: list[r2rml.ClassMap]) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _key(name: str, parts: list[str], ns: str) -> tuple[str, list[str]]:
+    """An owl:hasKey list with an IRI for each of its nodes, as nothing generated here is a blank node.
+
+    It stays a list: naming the properties one by one after owl:hasKey would say that each is a key by itself.
+    """
+    nodes = [f":key-{name}" + (f"-{n}" if n > 1 else "") for n in range(1, len(parts) + 1)]
+    thing, out = words(name), []
+    for n, (node, prop) in enumerate(zip(nodes, parts)):
+        label = f"Key of {thing}" + (f", part {n + 1}" if n else "")
+        comment = f"What tells one of {thing} from another" + (f": property {n + 1} of {len(parts)}, which count together." if len(parts) > 1 else ".")
+        out.append(f"{node} a rdf:List ;\n    rdf:first {prop} ; rdf:rest {nodes[n + 1] if n + 1 < len(nodes) else 'rdf:nil'} ;\n"
+                   f"    rdfs:label {_lit(label)} ;\n    rdfs:comment {_lit(comment)} ;\n    rdfs:isDefinedBy <{ns}> .")
+    return nodes[0], out
+
+
 def complete(turtle: str, base: str, source: str, maps: list[r2rml.ClassMap]) -> str:
     """*turtle*, as the generators write it with one block for each term, with every term finished."""
     said = _descriptions(maps)
@@ -78,8 +93,13 @@ def complete(turtle: str, base: str, source: str, maps: list[r2rml.ClassMap]) ->
             kinds += "".join(f", owl:{k}Property" for k in ("Asymmetric", "Irreflexive") if f"owl:{k}Property" not in kinds)
         body = block.replace(f":{name} a {head[2]}", f":{name} a {kinds}", 1).rstrip()
         body = re.sub(r'\s*;\s*rdfs:(label|comment) "(?:\\.|[^"\\])*"(@\w+)?', "", body).rstrip().removesuffix(".").rstrip()
+        keys: list[str] = []
+        listed = re.search(r"owl:hasKey \(\s*(.*?)\s*\)", body)
+        if listed:
+            first, keys = _key(name, listed[1].split(), ns)
+            body = body.replace(listed[0], f"owl:hasKey {first}")
         extra = [f"rdfs:label {_lit(label)}", f"rdfs:comment {_lit(comment)}", f"skos:prefLabel {_lit(label)}", f"skos:definition {_lit(comment)}", f"rdfs:isDefinedBy <{ns}>"]
-        blocks.append(body + " ;\n    " + " ;\n    ".join(extra) + " .")
+        blocks += [body + " ;\n    " + " ;\n    ".join(extra) + " .", *keys]
     names = ", ".join(_title(m.term) for m in maps[:8]) + (f" and {len(maps) - 8} more" if len(maps) > 8 else "")
     about = f"Describes what the rows of {source} are and how they are linked: {names}."
     head = (f'<{base}ontology> a schema:CreativeWork ;\n    schema:name {_lit(f"{source} Ontology Document")} ;\n'
@@ -90,6 +110,12 @@ def complete(turtle: str, base: str, source: str, maps: list[r2rml.ClassMap]) ->
     prefixes = "".join(f"@prefix {p}: <{iri}> .\n" for p, iri in PREFIXES.items() if f"@prefix {p}:" not in turtle)
     first = blocks[0] if blocks and blocks[0].lstrip().startswith("@prefix") else ""
     return prefixes + "\n\n".join([*([first] if first else []), head, *blocks[1 if first else 0 :]]).rstrip() + "\n"
+
+
+def blank_nodes(turtle: str) -> int:
+    """How many nodes of a document have no IRI, which nobody can then link to or look up."""
+    graph = Graph().parse(data=turtle, format="turtle")
+    return len({node for triple in graph for node in triple if isinstance(node, BNode)})
 
 
 def unfinished(turtle: str, base: str) -> dict[str, list[str]]:

@@ -80,3 +80,31 @@ def test_a_term_without_a_match_says_it_was_looked_at(shop, monkeypatch: pytest.
 
 def test_the_views_leave_room_for_the_terms_in_their_graph() -> None:
     assert linkeddata.shared_graph("create x as graph <g> option (exclusive) { }") == "create x as graph <g> { }"
+
+
+def test_nothing_generated_has_a_blank_node(shop, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    voc = b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <http://voc.example/ns#Order> a owl:Class . <http://voc.example/ns#who> a owl:ObjectProperty ."
+    monkeypatch.setattr(server, "ONTOLOGIES", {"v": server.ontologies.load("http://voc.example/ns", lambda url: (voc, "text/turtle", url))})
+    choices = {"Orders": [{"iri": "http://voc.example/ns#Order"}], "Orders_customers": [{"iri": "http://voc.example/ns#who", "relation": "inverse"}]}
+    result = server.api_reuse_apply({"choices": choices, "infer": True})
+    documents = {"ontology": result["owl"]["turtle"], "mapping": result["r2rml"]["turtle"], "by query": result["r2rml"]["queryTurtle"], "links": result["links"]["turtle"], "spin": result["rules"]["spin"], "shacl": result["rules"]["shacl"]}
+    assert {name: tbox.blank_nodes(text) for name, text in documents.items()} == dict.fromkeys(documents, 0)
+    assert all(len(Graph().parse(data=text)) > 2 for text in documents.values())
+
+
+def test_a_key_is_a_list_whose_nodes_can_be_looked_up() -> None:
+    own = """@prefix : <http://example.com/app/ontology#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:OrderDetails a owl:Class ;
+    rdfs:label "OrderDetails"@en ;
+    owl:hasKey ( :OrderDetails_orders :OrderDetails_line_no ) ."""
+    done = Graph().parse(data=tbox.complete(own, BASE, "x", []))
+    key = done.value(NS.OrderDetails, OWL.hasKey)
+    assert key == NS["key-OrderDetails"] and list(done.items(key)) == [NS.OrderDetails_orders, NS.OrderDetails_line_no]
+    for node in (key, done.value(key, RDF.rest)):
+        assert done.value(node, RDFS.label) and done.value(node, RDFS.comment) and done.value(node, RDFS.isDefinedBy) == URIRef(str(NS))
+
+
+def test_blank_nodes_in_an_edit_are_pointed_out(shop) -> None:  # noqa: F811
+    text = server.api_ontology({})["owl"]["turtle"] + "\n:Orders rdfs:seeAlso [ rdfs:label \"x\" ] .\n"
+    assert any("1 blank node," in w for w in server.api_edit({"doc": "ontology", "text": text})["edits"]["ontology"]["warnings"])

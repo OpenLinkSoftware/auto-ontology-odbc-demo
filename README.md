@@ -121,6 +121,9 @@ link between two different kinds of thing is declared asymmetric and irreflexive
 apart from the document that holds it (`<base>ontology`), each with a name of its own. With shared ontologies added, a term that has
 no match in them says that it was compared.
 
+Nothing the demo generates has a blank node: the parts of the mapping, the rules, and the lists behind `owl:hasKey` all have IRIs, so each
+can be looked up and linked to. An edited document that has some is pointed out.
+
 What still wants a person: a column whose value names a thing, such as `Country`, is a plain value here and not a link to one.
 
 ## R2RML mapping

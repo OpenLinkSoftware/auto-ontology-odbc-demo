@@ -123,24 +123,32 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
         "",
     ]
     for m in maps:
+        # Every part has an IRI, so that each can be looked up and linked to: none is a blank node.
         rows = f"rr:sqlQuery {_long_text(select(m, maps, quote, identifier_case))}" if queries or m.present else f"rr:tableName {_text(m.table)}"
+        kind = "rr:R2RMLView" if queries or m.present else "rr:BaseTableOrView"
         subject = f"{base}{m.term}/" + "/".join(_reference(column_name(k, identifier_case)) for k in m.key) + "#this"
-        parts = [
-            f"map:{m.term} a rr:TriplesMap",
-            f"    rr:logicalTable [ {rows} ]",
-            f"    rr:subjectMap [ rr:template {_text(subject)} ; rr:class {', '.join([f'ont:{m.term}', *(f'<{c}>' for c in m.classes)])} ]",
-        ]
+        parts, said = [], []
         for prop, column, datatype in m.values:
             # Without rr:datatype a string column gives a plain literal, which is xsd:string, and others their own type.
             typed = "" if datatype in ("", "xsd:string") else f" ; rr:datatype {datatype}"
-            parts.append(f"    rr:predicateObjectMap [ {predicate(m, prop)} ; rr:objectMap [ rr:column {_text(column_name(column, identifier_case))}{typed} ] ]")
+            node = f"map:{m.term}-{prop.removeprefix(m.term + '_')}"
+            parts.append(node)
+            said += [f"{node} a rr:PredicateObjectMap ; {predicate(m, prop)} ; rr:objectMap {node}-value .",
+                     f"{node}-value a rr:ObjectMap ; rr:column {_text(column_name(column, identifier_case))}{typed} ."]
         for prop, target, columns in m.links:
             if target not in mapped:
                 continue
-            joins = " ; ".join(
-                f"rr:joinCondition [ rr:child {_text(column_name(child, identifier_case))} ; rr:parent {_text(column_name(parent, identifier_case))} ]"
-                for child, parent in columns
-            )
-            parts.append(f"    rr:predicateObjectMap [ {predicate(m, prop)} ; rr:objectMap [ rr:parentTriplesMap map:{target} ; {joins} ] ]")
-        out += [" ;\n".join(parts) + " .", ""]
+            node = f"map:{m.term}-{prop.removeprefix(m.term + '_')}"
+            joins = [f"{node}-join" + (f"-{n}" if n > 1 else "") for n in range(1, len(columns) + 1)]
+            parts.append(node)
+            said += [f"{node} a rr:PredicateObjectMap ; {predicate(m, prop)} ; rr:objectMap {node}-value .",
+                     f"{node}-value a rr:RefObjectMap ; rr:parentTriplesMap map:{target} ; rr:joinCondition {', '.join(joins)} .",
+                     *(f"{join} a rr:Join ; rr:child {_text(column_name(child, identifier_case))} ; rr:parent {_text(column_name(parent, identifier_case))} ."
+                       for join, (child, parent) in zip(joins, columns))]
+        head = [f"map:{m.term} a rr:TriplesMap", f"    rr:logicalTable map:{m.term}-rows", f"    rr:subjectMap map:{m.term}-subject"]
+        if parts:
+            head.append("    rr:predicateObjectMap " + " ,\n        ".join(parts))
+        out += [" ;\n".join(head) + " .", "",
+                f"map:{m.term}-rows a {kind} ; {rows} .",
+                f"map:{m.term}-subject a rr:SubjectMap ; rr:template {_text(subject)} ; rr:class {', '.join([f'ont:{m.term}', *(f'<{c}>' for c in m.classes)])} .", *said, ""]
     return "\n".join(out)

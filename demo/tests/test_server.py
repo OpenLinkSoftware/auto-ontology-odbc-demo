@@ -438,6 +438,8 @@ def test_query_binding_says_the_same_as_table_binding(shop) -> None:
     assert len(sources) == len(SHOP_KEYS) and not list(queries.objects(None, RR.tableName))
     tables.remove((None, RR.tableName, None))
     queries.remove((None, RR.sqlQuery, None))
+    tables.remove((None, RDF.type, RR.BaseTableOrView))
+    queries.remove((None, RDF.type, RR.R2RMLView))
     assert isomorphic(tables, queries)
 
 
