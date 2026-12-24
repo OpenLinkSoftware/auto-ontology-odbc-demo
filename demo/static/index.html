@@ -60,6 +60,7 @@
   .reuse { display: grid; grid-template-columns: minmax(110px, 180px) 1fr; gap: 10px; align-items: start; padding: 4px 0; }
   #viewsTech { border-left: 3px solid var(--line); padding: 2px 0 4px 14px; margin-top: 8px; } #viewsTech section { margin-top: 14px; } #viewsTech h2 { margin-bottom: 6px; } #viewsTech pre { max-height: 360px; }
   .file { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; } .file > div:first-child { flex: 1 1 260px; min-width: 0; } .said { color: var(--ok); font-size: 12.5px; }
+  .choices { display: grid; gap: 12px; margin-top: 12px; } .choice { display: block; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--bg); } .choice p { margin: 6px 0 10px; } .choice code { overflow-wrap: anywhere; }
   .finding { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; background: var(--bg); } #askNext { position: sticky; bottom: 58px; background: var(--panel); border-color: var(--accent); z-index: 4; } .finding.small { padding: 8px 14px; } .finding .ask { font-size: 15px; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 10px 0 4px; } .pair > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; } .pair > div > div { margin-top: 6px; overflow-wrap: anywhere; }
   .tag { display: inline-block; padding: 1px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; } .tag.organization { background: var(--org-bg); color: var(--org); } .tag.person { background: var(--per-bg); color: var(--per); }
@@ -116,10 +117,14 @@
   .chip { cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   details { margin: 8px 0; } summary { cursor: pointer; font-weight: 600; }
   .empty { color: var(--muted); padding: 24px; text-align: center; }
-  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent);
-          border-radius: 50%; animation: s .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  /* The throbber is a button that cancels: a turning ring with a cross in it. */
+  button.spin { position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted);
+          font-size: 13px; line-height: 1; vertical-align: middle; margin-right: 6px; cursor: pointer; }
+  button.spin::before { content: ""; position: absolute; inset: 1px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; }
+  button.spin::after { content: "×"; } button.spin:hover, button.spin:focus-visible { background: var(--bg); color: var(--bad); } button.spin:hover::before { border-color: currentColor; border-top-color: transparent; }
+  button.spin:disabled { cursor: default; background: none; color: var(--muted); } button.spin:disabled::after { content: ""; }
   @keyframes s { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { button.spin::before { animation: none; } }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin: 4px 0 12px; }
   .seg button { border: 0; border-radius: 0; background: var(--panel); padding: 8px 16px; font-weight: 600; color: var(--muted); }
   .seg button + button { border-left: 1px solid var(--line); }
@@ -327,10 +332,12 @@
           </div>
           <div class="note derived lv-t" id="ossieLimits" hidden><b>What this demo cannot do</b><ul id="ossieLimitList"></ul></div>
           <div class="row" role="radiogroup" aria-label="Ossie document">
-            <label class="inline"><input type="radio" name="ossieDoc" value="ontology" checked> Ontology</label>
+            <label class="inline"><input type="radio" name="ossieDoc" value="semanticModel" checked> Semantic model</label>
             <label class="inline"><input type="radio" name="ossieDoc" value="mapping"> Mapping</label>
-            <label class="inline"><input type="radio" name="ossieDoc" value="semanticModel"> Semantic model</label>
+            <label class="inline"><input type="radio" name="ossieDoc" value="ontology"> Ontology</label>
           </div>
+          <div class="hint">Each builds on the one before: SQL tables, views and queries → <b>semantic model</b> (datasets, fields, joins, metrics) → <b>mapping</b>
+            (SQL expressions that populate concepts and relationships) → <b>ontology</b> (domain concepts and their meaning).</div>
           <div class="row" style="margin-top:8px">
             <span class="badge" id="ossieStats"></span>
             <button type="button" id="downloadOssie">Download .yaml</button><span class="said" id="ossieSaid" role="status"></span>
@@ -513,13 +520,37 @@ function el(tag, props = {}, ...kids) {
 const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined));
 const clip = (v, n = 140) => { const s = v === null || v === undefined ? "" : String(v); return s.length > n ? s.slice(0, n) + "…" : s; };
 
+// Every request is a job that can be cancelled, by clicking the throbber that was put up for it.
+const jobs = new Map(); let jobCount = 0, lastThrobber = null;
+const throbber = () => (lastThrobber = el("button", { type: "button", class: "spin", title: "Click to cancel", "aria-label": "Cancel", onclick: (e) => { e.stopPropagation(); e.preventDefault(); cancelJobs(e.currentTarget); } }));
 async function api(path, body) {
-  const init = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "odbc-demo" }, body: JSON.stringify(body) };
-  const r = await fetch(path, init);
-  let j = {}; try { j = await r.json(); } catch (_) {}
-  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { kind: j.kind });
-  return j;
+  const id = `${Date.now().toString(36)}-${++jobCount}`, stop = new AbortController(), job = { id, stop, throbber: lastThrobber };
+  const init = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "odbc-demo", "X-Job": id }, body: JSON.stringify(body) };
+  if (body !== undefined) jobs.set(id, job);
+  try {
+    const r = await fetch(path, { ...init, signal: stop.signal });
+    let j = {}; try { j = await r.json(); } catch (_) {}
+    if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { kind: j.kind });
+    return j;
+  } catch (e) {
+    if (stop.signal.aborted) throw Object.assign(new Error("Cancelled. The database has not confirmed that it stopped, so what you do next may have to wait for it."), { kind: "Cancelled" });
+    throw e;
+  } finally { jobs.delete(id); }
 }
+const GIVE_UP_MS = 5000;   // how long to wait for a source to answer that it stopped
+async function cancelJobs(at) {
+  const all = [...jobs.values()], own = all.filter((j) => j.throbber === at), mine = own.length ? own : all.filter((j) => !j.throbber || !j.throbber.isConnected);
+  const say = (text) => { let n = at.parentNode && at.parentNode.querySelector(":scope > .stopping"); if (!n) at.parentNode.append(n = el("span", { class: "sub stopping", role: "status" })); n.textContent = " " + text; };
+  if (!mine.length) return;
+  at.disabled = true; say("Cancelling…");
+  for (const j of mine) {
+    let r; try { r = await (await fetch("/api/cancel", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "odbc-demo", "X-Job": j.id }, body: "{}" })).json(); } catch (_) { r = { stopping: false, why: "The app could not be reached." }; }
+    if (!jobs.has(j.id)) continue;
+    if (!r.stopping) say(r.why); else if (r.waits) say("Cancelling once the current step is done, so that nothing is left in part…");
+    else { if (r.deaf) say("Stopping once the statement that is running has ended, as this driver cannot cut one short…"); setTimeout(() => { if (jobs.has(j.id)) j.stop.abort(); }, GIVE_UP_MS); }
+  }
+}
+const wasCancelled = (e) => e.kind === "Cancelled";
 
 // ---- code, coloured by language -----------------------------------------------------------
 // Colouring only wraps what is there: the text shown, copied and run is the same.
@@ -627,8 +658,9 @@ function applyForm(v) {
   $("password").value = "";
 }
 
+const sayFailed = (e, kind = false) => el("div", { class: wasCancelled(e) ? "status" : "status err" }, (kind && e.kind && !wasCancelled(e) ? e.kind + ": " : "") + e.message);   // cancelling is no error
 function setStatus(node, text, kind = "") { node.className = "status " + kind; node.replaceChildren(text instanceof Node ? text : document.createTextNode(text || "")); }
-const busy = (node, label) => setStatus(node, el("span", {}, el("span", { class: "spin" }), label));
+const busy = (node, label) => setStatus(node, el("span", {}, throbber(), label));
 
 // ---- connect ------------------------------------------------------------------
 async function connect() {
@@ -636,7 +668,7 @@ async function connect() {
   busy($("connStatus"), "Connecting…");
   try {
     const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
-    Object.assign(S, { nav: { ...info, picks: {}, declined: new Set(), offered: new Set() }, connected: null, tables: [], selected: null, work: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
+    Object.assign(S, { nav: { ...info, picks: {}, declined: new Set() }, connected: null, tables: [], selected: null, work: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
     S.published = false; S.onto = null; S.target = S.targetForm = null; S.targeting = false; S.drafts = {}; S.seen = new Set(["connect"]); $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
     if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
@@ -650,7 +682,7 @@ async function connect() {
     showTab("browse"); await loadSchemas();
   } catch (e) {
     if (/Name the catalog this connection covers/.test(e.message)) $("catalogRow").hidden = false;
-    setStatus($("connStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err");
+    setStatus($("connStatus"), sayFailed(e, true));
   } finally { S.busy = false; $("connect").disabled = false; }
 }
 
@@ -661,7 +693,8 @@ const catalogNow = () => S.nav && S.nav.catalogs.length ? $("qCatalog").value : 
 const schemaNow = () => $("qSchema").value;
 const scopeNow = () => JSON.stringify([catalogNow(), schemaNow()]);
 const objectNote = (text, bad) => fill($("objects"), el("div", { class: "objNote" + (bad ? " err" : "") }, text));
-const waiting = (text) => fill($("objects"), el("div", { class: "objNote" }, el("span", { class: "spin" }), text));
+const lookupFailed = (e, again) => { objectNote(e.message, !wasCancelled(e)); if (wasCancelled(e)) $("objects").append(el("button", { type: "button", onclick: again }, "Look again")); };
+const waiting = (text) => fill($("objects"), el("div", { class: "objNote" }, throbber(), text));
 
 async function loadSchemas() {
   const nav = S.nav, catalog = catalogNow(), before = schemaNow(), current = () => nav === S.nav && catalog === catalogNow();
@@ -675,7 +708,7 @@ async function loadSchemas() {
     // Keep the choice if this catalog has it; otherwise start with the likeliest one.
     $("qSchema").value = r.schemas.length ? like(before) || (r.schemas.length === 1 && r.schemas[0]) || like(catalog) || like(nav.user) || like("dbo") || like("public") || ANY : "";
     $("qSchema").disabled = false; await loadObjects();
-  } catch (e) { if (current()) { fill($("qSchema"), option("", "")); $("qSchema").disabled = false; objectNote(e.message, true); } }
+  } catch (e) { if (current()) { fill($("qSchema"), option("", "")); $("qSchema").disabled = false; lookupFailed(e, loadSchemas); } }
 }
 async function loadObjects() {
   const nav = S.nav, scope = scopeNow(), part = S.kind === "procedures" ? "procedures" : "tables", key = scope + part, current = () => nav === S.nav && key === scopeNow() + (S.kind === "procedures" ? "procedures" : "tables");
@@ -683,7 +716,7 @@ async function loadObjects() {
   if (!S.lists[key]) {
     waiting(part === "procedures" ? "Looking up procedures…" : "Looking up tables and views…");
     try { const r = await api("/api/objects", { catalog: catalogNow(), schema: schemaNow(), procedures: part === "procedures" }); if (nav === S.nav) S.lists[key] = r; }
-    catch (e) { if (current()) objectNote(e.message, true); return; }
+    catch (e) { if (current()) lookupFailed(e, loadObjects); return; }
   }
   if (!current()) return;
   drawKinds(); renderObjects(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
@@ -749,7 +782,7 @@ async function loadJoin(work) {
 }
 async function startWork(tab) {
   const work = S.work = { items: tickedItems(), at: null, join: null }; if (!work.items.length) return;
-  showTab(tab); fill($("workBar"), el("div", { class: "hint" }, el("span", { class: "spin" }), "Looking for links between them…"));
+  showTab(tab); fill($("workBar"), el("div", { class: "hint" }, throbber(), "Looking for links between them…"));
   await loadJoin(work); if (S.work !== work) return;
   // Side by side, the query is for the object shown; alone, the joined one says more.
   if (tab === "sql" && work.join && work.join.joins.length) { workOn(0); selectObject(work.items[0], true, false); } else workOn(work.items[0]);
@@ -785,16 +818,20 @@ let pickTimer = 0;
 function picksChanged() { clearTimeout(pickTimer); if (S.work) pickTimer = setTimeout(async () => { await refreshWork(); if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab); }, 600); else if (S.tab === "ingest" || S.tab === "onto") pickTimer = setTimeout(() => showTab(S.tab), 600); }
 async function applyPicks() {
   if (S.picking) return;   // showTab runs again when it finishes, for whatever is ticked by then
-  S.picking = true; const nav = S.nav, picks = picksNow(), sig = pickSig(), scope = S.extracted;
-  fill($("p-scope"), el("div", { class: "hint" }, el("span", { class: "spin" }), "Applying your selection…"));
+  S.picking = true; let halted = false; const nav = S.nav, picks = picksNow(), sig = pickSig(), scope = S.extracted;
+  fill($("p-scope"), el("div", { class: "hint" }, throbber(), "Applying your selection…"));
   try {
     const r = await api("/api/select", { tables: [...picks.tables.values()], keys: [...picks.keys.values()] });
     if (nav === S.nav && scope === S.extracted) {
       Object.assign(S, { sel: r, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null }); S.connected.counts = r.counts; renderTiles();
       drawSelection(picks);
     }
-  } catch (e) { S.sel = null; fill($("selBody"), el("h2", {}, "What goes in"), el("div", { class: "status err" }, e.message)); }
-  finally { S.picking = false; S.pickedSig = sig; }
+  } catch (e) {
+    S.sel = null; fill($("selBody"), el("h2", {}, "What goes in"), sayFailed(e));
+    // What is ticked was not applied, so nothing goes on from here as if it had been.
+    if (wasCancelled(e)) { halted = true; return fill($("p-scope"), sayFailed(e), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again")); }
+  }
+  finally { S.picking = false; if (!halted) S.pickedSig = sig; }
   if (nav === S.nav && (S.tab === "ingest" || S.tab === "onto")) showTab(S.tab);
 }
 function drawSelection(picks) {
@@ -833,15 +870,15 @@ async function readScope() {
   if (!key) return fill(box, el("div", { class: "empty" }, catalogNow() === ANY ? "Choose one catalog: ingestion reads one catalog at a time. The schema can be one or % (all)." : "Looking up schemas…"));
   if (S.reading) return;   // showTab runs again when it finishes, for whatever is chosen by then
   S.reading = true; const nav = S.nav, schema = schemaNow(), schemas = schema && schema !== ANY ? [schema] : [];
-  fill(box, el("div", { class: "hint" }, el("span", { class: "spin" }), `Reading tables, columns, views and keys of ${[catalogNow(), schema].filter(Boolean).join(".") || "this source"}…`));
-  let failed = "";
+  fill(box, el("div", { class: "hint" }, throbber(), `Reading tables, columns, views and keys of ${[catalogNow(), schema].filter(Boolean).join(".") || "this source"}…`));
+  let failed = null;
   try {
     const info = await api("/api/connect", { fromLookup: true, catalog: catalogNow(), schemas, schemasNamed: schemas.length > 0 });
     const t = await api("/api/tables", {});
     if (nav === S.nav) { Object.assign(S, { connected: info, tables: t.tables, extracted: key, extractLoaded: false, ontoLoaded: false, onto: null, reuse: null, base: "", sel: null, pickedSig: null }); renderTiles(); }
-  } catch (e) { failed = `${e.kind ? e.kind + ": " : ""}${e.message}`; }
+  } catch (e) { failed = sayFailed(e, true); }
   finally { S.reading = false; }
-  if (failed && nav === S.nav && key === scopeKey()) return fill(box, el("div", { class: "status err" }, failed), el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
+  if (failed && nav === S.nav && key === scopeKey()) return fill(box, failed, el("button", { type: "button", onclick: () => showTab(S.tab) }, "Try again"));
   if (S.tab === "ingest" || S.tab === "onto") showTab(S.tab);
 }
 function renderTiles() {
@@ -862,7 +899,7 @@ async function selectObject(o, fromWork = false, fillSql = true) {
   if (!fromWork) S.work = null;
   S.selected = o; showTab(S.tab === "both" || fromWork ? S.tab : "browse"); renderObjects();
   const box = $("tableDetail"), body = { catalog: o.catalog, schema: o.schema, name: o.name }, current = () => S.selected === o;
-  fill(box, el("div", { class: "empty" }, el("span", { class: "spin" }), "Loading…"));
+  fill(box, el("div", { class: "empty" }, throbber(), "Loading…"));
   const kind = { tables: "table", views: "view", procedures: "procedure" }[o.kind];
   try {
     if (o.kind === "procedures") {
@@ -876,7 +913,7 @@ async function selectObject(o, fromWork = false, fillSql = true) {
       ["Primary key", () => partTable(d.primaryKeys, "No primary key reported.")],
       ["Foreign keys", () => [partTable(d.foreignKeys, "No foreign keys reported."), el("h2", { style: "margin:14px 0 8px" }, "Referenced by"), partTable(d.referencedBy, "Nothing reported.")]],
       ["Sample rows", () => { const into = el("div"); runSample(d, into); return into; }]];
-    if (o.kind === "views") parts.push(["Definition", () => { const into = el("div", { class: "hint" }, el("span", { class: "spin" }), "Loading…");
+    if (o.kind === "views") parts.push(["Definition", () => { const into = el("div", { class: "hint" }, throbber(), "Loading…");
       api("/api/definition", body).then((r) => fill(into, r.definition ? codeblock(r.definition, "SQL", "View definition") : "This engine does not offer the view's text."), (e) => fill(into, e.message)); return into; }]);
     const tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Object details" });
     const show = (i) => { [...tabs.children].forEach((b, k) => b.setAttribute("aria-selected", k === i ? "true" : "false")); fill(out, parts[i][1]()); };
@@ -884,12 +921,12 @@ async function selectObject(o, fromWork = false, fillSql = true) {
     fill(box, el("div", { class: "row", style: "justify-content:space-between;margin-bottom:8px" }, el("span", { class: "row" }, el("b", { class: "mono" }, d.qualified), el("span", { class: "badge" }, kind)),
       el("button", { type: "button", class: "lv-d", onclick: () => { $("sql").value = d.sampleSql; S.sqlDirty = false; showTab("sql"); } }, "Use in SQL tab")), tabs, out);
     show(S.level === "guided" ? 3 : 0);   // real rows say more than types to someone new to them
-  } catch (e) { if (current()) fill(box, el("div", { class: "status err" }, e.message)); }
+  } catch (e) { if (current()) fill(box, sayFailed(e), wasCancelled(e) ? el("button", { type: "button", onclick: () => selectObject(o, fromWork, fillSql) }, "Try again") : null); }
 }
 async function runSample(d, into) {
-  into.replaceChildren(el("div", { class: "hint" }, el("span", { class: "spin" }), "Running…"));
+  into.replaceChildren(el("div", { class: "hint" }, throbber(), "Running…"));
   const r = await api("/api/query", { sql: d.sampleSql, timeout: $("timeout").value, limit: 10 }).catch((e) => ({ error: e.message, kind: e.kind }));
-  into.replaceChildren(r.error ? el("div", { class: "status err" }, `${r.kind || "Error"}: ${r.error}`) : resultTable(r));
+  into.replaceChildren(r.error ? sayFailed({ message: r.error, kind: r.kind || "Error" }, true) : resultTable(r));
 }
 
 // ---- SQL ----------------------------------------------------------------------
@@ -908,7 +945,7 @@ async function runQuery() {
       const tag = r.kind === "StatementTimeout" ? "badge warn" : "badge bad";
       setStatus($("queryStatus"), el("span", {}, el("span", { class: tag }, r.kind), " ", r.error, r.sqlstate ? ` (SQLSTATE ${r.sqlstate})` : "", ` after ${r.elapsedMs} ms`), "err");
     } else { setStatus($("queryStatus"), "Done.", "ok"); $("results").replaceChildren(resultTable(r)); remember(sql); }
-  } catch (e) { setStatus($("queryStatus"), `${e.kind ? e.kind + ": " : ""}${e.message}`, "err"); }
+  } catch (e) { setStatus($("queryStatus"), sayFailed(e, true)); }
   finally { $("run").disabled = false; }
 }
 function remember(sql) {
@@ -919,14 +956,14 @@ function remember(sql) {
 // ---- ingest preview / ontology ----------------------------------------------------
 async function loadIngest() {
   if (!S.connected || S.extractLoaded) return;
-  $("stages").replaceChildren(el("div", { class: "hint" }, el("span", { class: "spin" }), "Loading…"));
+  $("stages").replaceChildren(el("div", { class: "hint" }, throbber(), "Loading…"));
   try {
     const r = await api("/api/extract", {}); S.extractLoaded = true;
     $("stages").replaceChildren(...r.stages.map((s) => el("div", { class: "stage" },
       el("span", { class: "badge " + (s.status === "done" ? "ok" : "warn") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
     $("parts").replaceChildren(el("div", { class: "hint" }, `What the first stage hands to ingestion for “${r.databaseName}”, part by part:`),
       ...Object.entries(r.parts).map(([k, p]) => el("details", {}, el("summary", {}, `${k} (${p.shape[0]} × ${p.shape[1]})`), p.rows.length ? resultTable({ ...p, elapsedMs: null }) : el("div", { class: "hint" }, "empty"))));
-  } catch (e) { $("stages").replaceChildren(el("div", { class: "status err" }, e.message)); }
+  } catch (e) { $("stages").replaceChildren(sayFailed(e), el("button", { type: "button", onclick: loadIngest }, "Try again")); }
 }
 async function loadOnto() {
   if (!S.connected || S.ontoLoaded) return;
@@ -1044,25 +1081,38 @@ function fillRdfDoc() {
 // ---- cross-referencing shared ontologies --------------------------------------------------------
 const RELATION_NAMES = { kind: "is a kind of", same: "is the same as", inverse: "is the inverse of", close: "is close to (no inference)" };
 const KIND_LIST = { class: "termsClass", object: "termsObject", datatype: "termsDatatype" };
-const working = (node, text) => fill(node, el("div", { class: "status" }, el("span", { class: "spin" }), " " + text));
-const failed = (node, e) => fill(node, el("div", { class: "status err" }, e.message));
+const working = (node, text) => fill(node, el("div", { class: "status" }, throbber(), " " + text));
+const failed = (node, e) => fill(node, sayFailed(e));
 
-async function reuse(body, note) {
+// One at a time and in order: the reply to an earlier question, late from a slow source, would undo what came after it.
+let reuseTurn = Promise.resolve();
+const inTurn = (work) => (reuseTurn = reuseTurn.then(work, work));
+const reuse = (body, note) => inTurn(async () => {
   if (note) working($("reuseStatus"), note);
-  try { S.reuse = await api("/api/reuse", body); fill($("reuseStatus")); showReuse(!!(body.add || body.remove), body); return true; }
-  catch (e) { failed($("reuseStatus"), e); return false; }
+  const nav = S.nav;
+  try {
+    const r = await api("/api/reuse", body); if (nav !== S.nav) return false;
+    // An ontology that is taken off and added again is looked at afresh.
+    if (body.remove && S.reuse) for (const o of S.reuse.ontologies) if (o.iri === body.remove) for (const x of o.terms) for (const k of [...nav.declined]) if (k.endsWith("|" + x.iri)) nav.declined.delete(k);
+    S.reuse = r; fill($("reuseStatus")); showReuse(!!(body.add || body.remove), body); return true;
+  } catch (e) { failed($("reuseStatus"), e); return false; }
+});
+// The matches of one term: those it has, and every suggestion that was not turned down. Only a person turns one down.
+function matchesOf(term, suggested, kept, declined) {
+  const fresh = suggested.filter((s) => !s.ask && !kept.some((x) => x.iri === s.iri));
+  return [...kept.map((x) => ({ ...x, why: (suggested.find((s) => s.iri === x.iri) || {}).why })), ...fresh].filter((x) => !declined.has(term + "|" + x.iri));
 }
 // ---- one table, two things ---------------------------------------------------------------
 const KINDS = { person: ["person", "people"], organization: ["company", "companies"] };
 async function splitTable(f, state, moved) { return splitTables([[f, moved]], state); }
-async function splitTables(several, state) {
+const splitTables = (several, state) => inTurn(async () => {
   working($("reuseStatus"), "Updating the ontology and the mapping…");
   try {
     for (const [f, moved] of several) S.onto = await api("/api/split", { term: f.term, state, moved });
     S.published = false;
     S.reuse = await api("/api/reuse", {}); fill($("reuseStatus")); showReuse(true); drawThings(); drawFiles(); showRdfDoc(); resetViews(); drawPath(); return true;
   } catch (e) { failed($("reuseStatus"), e); return false; }
-}
+});
 // Going on without an answer would leave the second thing unmatched, so Next asks once, for all such tables together.
 const unanswered = () => S.step === "xref" && S.reuse ? (S.reuse.findings || []).filter((f) => f.state === "open") : [];
 function askFirst(goOn) {
@@ -1125,7 +1175,7 @@ function showReuse(keep = false, body = {}) {
         el("button", { type: "button", "aria-label": `Do not use ${term ? term.label : iri} for ${words(t.name)}`, onclick: drop }, "Don't use"));
       countReuse();
     };
-    relation.addEventListener("change", explain); input.addEventListener("input", explain); explain();
+    relation.addEventListener("change", explain); input.addEventListener("input", () => { if (given.iri) declined.add(t.term + "|" + given.iri); declined.delete(t.term + "|" + input.value.trim()); explain(); }); explain();
     node.append(say, relation, el("div", { class: "lv-d" }, input, note), remove);
     return node;
   };
@@ -1135,9 +1185,7 @@ function showReuse(keep = false, body = {}) {
   if (S.nav.settled) { S.nav.settled = false; for (const [own, several] of Object.entries(r.suggested)) for (const s of several) if (!s.ask && !(r.chosen[own] || []).some((x) => x.iri === s.iri)) declined.add(own + "|" + s.iri); }
   const entriesOf = (t) => {
     const suggested = r.suggested[t.term] || [], now = (typed ? typed[t.term] || [] : r.chosen[t.term] || []).filter((x) => !body.remove || fromOf(x.iri));
-    const fresh = suggested.filter((s) => !s.ask && !now.some((x) => x.iri === s.iri) && !(keep && S.nav.offered.has(t.term + "|" + s.iri)));
-    suggested.forEach((s) => S.nav.offered.add(t.term + "|" + s.iri));
-    return [...now.map((x) => ({ ...x, why: (suggested.find((s) => s.iri === x.iri) || {}).why })), ...fresh].filter((x) => !declined.has(t.term + "|" + x.iri));
+    return matchesOf(t.term, suggested, now, declined);
   };
   const row = (t, entries) => {
     const list = el("div", {}, ...(entries.length ? entries : [{}]).map((g, n) => entry(t, g, n))), gaps = r.gaps[t.term] || [];
@@ -1172,8 +1220,6 @@ function countReuse() {
   S.reuseUnsaved = same ? -1 : n; drawPath();
 }
 async function applyReuse(choices) {
-  // What was offered and not taken is not offered again unless asked for.
-  for (const [own, several] of Object.entries(S.reuse.suggested)) for (const s of several) if (!s.ask && !(choices[own] || []).some((x) => x.iri === s.iri)) S.nav.declined.add(own + "|" + s.iri);
   working($("reuseStatus"), "Updating the ontology and the mapping…");
   try { await api("/api/reuse/apply", { choices, infer: reuseMode() === "infer" }); await refreshOnto(); await reuse({}); const n = flat(S.reuse.chosen).length;
     fill($("reuseStatus"), el("div", { class: "status ok" }, n ? `${n} cross-references in use.` : "No cross-references are in use.")); }
@@ -1209,16 +1255,22 @@ function drawTarget() {
   if (r.ready) return fill($("targetBody"), el("div", { class: "note stored" }, el("b", {}, `${r.dsn} reads ${n === 1 ? "this table" : `these ${n} tables`} live from ${r.source}.`), ` The rows stay in ${r.sourceDbms}.`), list,
     el("div", { class: "row", style: "margin-top:10px" }, change, r.ours && !S.published ? el("button", { type: "button", class: "lv-d", onclick: detachTables }, `Detach the ${many(r.ours)} this demo attached`) : null));
   if (!r.visible) return fill($("targetBody"), el("div", { class: "status err" }, `${r.dsn} has no DSN called ${r.source}. Define it on the computer that Virtuoso server runs on, or choose another server.`), el("div", { class: "row", style: "margin-top:10px" }, change));
-  fill($("targetBody"), el("p", { style: "margin-top:0" }, `The RDF Views are made in Virtuoso, and your tables are in ${r.sourceDbms}. So first let `, el("b", {}, r.dsn), ` read the tables there, then publish. The rows stay where they are.`),
+  fill($("targetBody"), el("p", { style: "margin-top:0" }, `Your tables are in ${r.sourceDbms}, and the RDF Views are made in Virtuoso: here, `, el("b", {}, r.dsn), ". ", left === n ? `It attaches ${n === 1 ? "the table" : `the ${n} tables`} first,` : `It has ${n - left} of the ${n} tables, and attaches the other ${left} first,`,
+      " so that it can read the rows where they are. That can take up to half a minute for each. You then review the views before they are published."),
     r.known ? null : el("div", { class: "note derived" }, el("b", {}, "Virtuoso will keep a login. "), r.login ? `To read ${r.source} whenever it is asked, it stores the user ${r.login} and the password you connected with.` : `To read ${r.source} whenever it is asked, it uses the login that DSN has.`),
-    el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "attachTables", onclick: attachTables }, left === n ? `Let Virtuoso read ${n === 1 ? "this table" : `these ${n} tables`}` : `Let Virtuoso read the other ${left}`), change), list);
+    el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "attachTables", onclick: attachTables }, "Generate the RDF Views"), change), list);
+}
+// How far along, and how long there is to go, by what the tables so far have taken.
+function attaching(tables, took) {
+  const left = tables.filter((t) => !t.attached), n = tables.length, each = took.length ? took.reduce((a, b) => a + b, 0) / took.length : 0, rest = Math.round(each * left.length / 1000);
+  return `Attaching ${left[0].name}, table ${n - left.length + 1} of ${n}.` + (each ? ` About ${rest < 90 ? `${Math.max(rest, 1)} seconds` : `${Math.round(rest / 60)} minutes`} to go.` : " This can take up to half a minute.");
 }
 async function attachTables() {
-  S.targeting = true; const nav = S.nav;
+  S.targeting = true; const nav = S.nav, took = [];
   try {
-    for (;;) {
-      const at = S.target.tables.filter((t) => t.attached).length, n = S.target.tables.length; fill($("targetBody")); working($("targetStatus"), `Attaching table ${Math.min(at + 1, n)} of ${n}. Each takes a few seconds.`);
-      const r = await api("/api/target/attach", { most: 3 }); if (nav !== S.nav) return; S.target = { ...S.target, ...r };
+    while (S.target.tables.some((t) => !t.attached)) {
+      const began = Date.now(); fill($("targetBody")); working($("targetStatus"), attaching(S.target.tables, took));
+      const r = await api("/api/target/attach", { most: 1 }); took.push(Date.now() - began); if (nav !== S.nav) return; S.target = { ...S.target, ...r };
       if (r.failed.length) { failed($("targetStatus"), { message: "Not attached: " + r.failed.join("; ") }); break; }
       if (r.ready) { fill($("targetStatus")); break; }
     }
@@ -1239,7 +1291,7 @@ const ENGINE_NAMES = {
   shacl: ["Macro library, compiled from SHACL rules", "Virtuoso turns these into SPIN rules, so they too work only in a query that also names your own class. No inverses."],
   builtin: ["Built-in rules (RDFS and OWL)", "Over RDF Views they follow inverses only. Over stored RDF they do everything."],
 };
-const stepList = (steps) => el("div", {}, ...steps.map((s) => el("div", { class: "stage" }, el("span", { class: "badge " + (s.status === "done" ? "ok" : "bad") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
+const stepList = (steps) => el("div", {}, ...steps.map((s) => el("div", { class: "stage" }, el("span", { class: "badge " + ({ done: "ok", cancelled: "warn" }[s.status] || "bad") }, s.status), el("b", {}, s.name), el("span", { class: "sub" }, s.detail))));
 const link = (href, text) => /^https?:/.test(href) ? el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text || href) : el("code", {}, text || href);
 function resetViews() { fill($("viewsStatus")); fill($("viewsPlanBox")); fill($("viewsResult")); tech(); }
 // All that is technical about publishing is in one panel, opened and closed by the button above it. Until it is used, the level decides.
@@ -1250,7 +1302,34 @@ function drawTech() {
   $("techToggle").textContent = open ? "▾ Hide the technical details" : "▸ Show the technical details";
 }
 const part = (title, ...nodes) => el("section", {}, el("h2", {}, title), ...nodes);
-const recheck = () => el("div", { class: "row", style: "margin-top:12px" }, el("button", { type: "button", id: "viewsPlan", onclick: planViews }, "Check again"));
+const recheck = (...more) => el("div", { class: "row", style: "margin-top:12px" }, el("button", { type: "button", id: "viewsPlan", onclick: planViews }, "Check again"), ...more);
+const choice = (title, ...nodes) => el("section", { class: "choice" }, el("b", {}, title), ...nodes);
+// Another name is another address: the last part of the base IRI, so nothing published is touched.
+function otherName(p) {
+  const at = p.freeBase || p.base.replace(/\/$/, "-2/"), cut = at.slice(0, -1).lastIndexOf("/") + 1, stem = at.slice(0, cut);
+  const name = el("input", { type: "text", id: "viewName", value: at.slice(cut, -1), autocomplete: "off", spellcheck: "false", "aria-describedby": "viewAt" }), where = el("code", { id: "viewAt" }, at), go = el("button", { type: "submit" }, "Use this name");
+  const base = () => stem + name.value.trim() + "/", ok = () => /^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(name.value.trim()) && base() !== p.base;
+  name.addEventListener("input", () => { where.textContent = base(); go.disabled = !ok(); });
+  return el("form", { onsubmit: (e) => { e.preventDefault(); if (!ok()) return; $("baseIri").value = base(); resetViews(); applyBase(); } },
+    el("label", { for: "viewName" }, "Name of the new view"), el("div", { class: "row" }, Object.assign(name, { className: "grow" }), go), el("div", { class: "hint" }, "Its things will be named under ", where, ". What is published now stays as it is. You review it before anything is published."));
+}
+// Virtuoso's own record of its views. When it is damaged no view can be changed, so this says what is wrong and what can be done.
+function damaged(d) {
+  const run = async (kind) => {
+    fill($("viewsPlanBox")); fill($("viewsResult")); working($("viewsStatus"), "Repairing Virtuoso's record of its views…");
+    try { const r = await api("/api/metadata", { repair: kind }); if (r.sound) { await planViews(); $("viewsStatus").prepend(el("div", { class: "status ok" }, "Repaired. " + r.steps[0].detail + ".")); } else { fill($("viewsStatus")); fill($("viewsResult"), part("What was done", stepList(r.steps)), damaged(r)); } }
+    catch (e) { failed($("viewsStatus"), e); }
+  };
+  return el("div", { class: "note derived", id: "damage" }, el("b", {}, "Virtuoso's record of its views is damaged. "), "Until it is repaired, no view on this server can be published, replaced or removed. A crash of the server can cause this. Your data and the views already published are still there.",
+    el("details", {}, el("summary", {}, "What Virtuoso found"), el("ul", {}, ...d.problems.slice(0, 12).map((t) => el("li", {}, t)))),
+    d.mendable ? [el("p", {}, `The damage is in left-over pieces that no view uses. The repair copies all ${d.loose} such pieces to a graph of their own, then takes them out.`), el("button", { type: "button", class: "primary", onclick: () => run("loose") }, "Repair it")]
+      : [el("p", {}, d.inUse && d.inUse.length ? "The damage is in pieces that a view may be using. " : "", "Virtuoso has a repair of its own (RDF_AUDIT_METADATA, level 2). It is backed up first, but it also drops IRI and literal classes that no view uses, whoever made them, and it cannot mend everything."), el("button", { type: "button", onclick: () => run("virtuoso") }, "Run Virtuoso's repair")]);
+}
+const auditButton = () => el("button", { type: "button", onclick: async (e) => {
+  const b = e.target, said = el("span", { class: "said", role: "status" }, "Checking…"); b.disabled = true; b.after(said);
+  try { const d = await api("/api/metadata", {}); if (d.sound) said.textContent = "✓ Virtuoso's record of its views is sound."; else { said.remove(); fill($("viewsResult"), damaged(d)); $("viewsResult").scrollIntoView({ block: "center" }); } }
+  catch (x) { said.textContent = x.message || "It could not be checked."; } finally { b.disabled = false; }
+} }, "Check Virtuoso's metadata");
 async function planViews() {
   resetViews(); working($("viewsStatus"), "Asking Virtuoso to compile the mapping…");
   try {
@@ -1260,8 +1339,8 @@ async function planViews() {
       p.current ? "What you have here is what is at " : "It does not have your latest choices. It is at ", el("code", {}, p.base), p.current ? "." : ", and stays there until the new one has been tried.");
     if (p.problem) { fill($("viewsPlanBox"), there, el("div", { class: "status err" }, p.problem), oneOfEach(p.inPlace), removeButton(p.base)); return tech(...inPlace(p.inPlace), recheck()); }
     if (p.current) {
-      fill($("viewsPlanBox"), there, oneOfEach(p.inPlace), removeButton(p.base));
-      return tech(...inPlace(p.inPlace), el("div", { class: "row", style: "margin-top:12px" }, el("button", { type: "button", onclick: () => publishViews(p.base, !p.privateTables.length, p.engines[0] && p.infer ? p.engines[0] : "", true) }, "Publish it again"), el("button", { type: "button", id: "viewsPlan", onclick: planViews }, "Check again")));
+      fill($("viewsPlanBox"), there, oneOfEach(p.inPlace), removeButton(p.base), el("details", { style: "margin-top:12px" }, el("summary", {}, "Publish another copy under a different name"), otherName(p)));
+      return tech(...inPlace(p.inPlace), el("div", { class: "row", style: "margin-top:12px" }, el("button", { type: "button", onclick: () => publishViews(p.base, !p.privateTables.length, p.engines[0] && p.infer ? p.engines[0] : "", true) }, "Publish it again"), el("button", { type: "button", id: "viewsPlan", onclick: planViews }, "Check again"), auditButton()));
     }
     const engine = el("select", { id: "engine", "aria-describedby": "engineNote" }, ...p.engines.map((k) => el("option", { value: k }, ENGINE_NAMES[k][0])), ...Object.keys(p.unsupported).map((k) => el("option", { value: k, disabled: true }, ENGINE_NAMES[k][0] + " (not on this server)")), el("option", { value: "", selected: !p.infer || !p.engines.length }, "None"));
     const engineNote = el("div", { class: "hint", id: "engineNote" });
@@ -1269,19 +1348,26 @@ async function planViews() {
     engine.addEventListener("change", explain); explain();
     const open = el("input", { type: "checkbox", id: "openTables" }), blocked = p.collisions.length > 0;
     const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value, p.published) }, p.published ? "Replace with this version" : "Publish the RDF Views");
-    open.addEventListener("change", () => { go.disabled = blocked || !open.checked; });
+    const sure = el("input", { type: "checkbox", id: "replaceSure" });   // replacing takes something away, so it is asked for by name
+    const ready = () => { go.disabled = blocked || (p.privateTables.length > 0 && !open.checked) || (p.published && !sure.checked); };
+    open.addEventListener("change", ready); sure.addEventListener("change", ready); ready();
     fill($("viewsPlanBox"), there,
-      blocked ? el("div", { class: "status err" }, p.collisions.join(" ") + " Choose another base IRI above.") : null,
+      blocked ? [el("div", { class: "status err" }, p.collisions.join(" ") + " This demo did not make it, so it will not replace it."), choice("Publish under another name", otherName(p))] : null,
       (p.edited || []).length ? el("p", {}, `Uses what you edited by hand: ${p.edited.map((n) => n.toLowerCase()).join(", ")}.`) : null,
       el("p", {}, `Ready to publish ${p.classes} kinds of things under `, el("code", {}, p.base), p.reused ? `, with ${p.reused} cross-references.` : "."),
       p.privateTables.length ? el("div", { class: "note derived", style: "margin-top:12px" }, el("b", {}, "This makes data public. "),
         `The server's SPARQL endpoint cannot read ${p.privateTables.length} of these tables now. Publishing lets anyone who can reach that endpoint read them:`,
         el("details", {}, el("summary", {}, "Tables"), el("ul", {}, ...p.privateTables.map((t) => el("li", {}, t)))),
         el("label", { class: "inline", for: "openTables" }, open, "Let the public SPARQL account read these tables")) : null,
-      el("div", { class: "row", style: "margin-top:10px" }, go), p.published ? [removeButton(p.base), oneOfEach(p.inPlace)].flat() : null);
+      p.published ? el("div", { class: "choices" },
+        choice("Replace the published view", el("p", { class: "sub" }, "The view at ", el("code", {}, p.base), " is taken down with its quad map ", el("code", {}, p.inPlace.quadMap), ", and this version is published in its place. For some seconds its addresses do not answer."),
+          el("label", { class: "inline", for: "replaceSure" }, sure, "Yes, replace the view at " + p.base),
+          el("div", { class: "row", style: "margin-top:10px" }, go, el("button", { type: "button", onclick: () => download("replaced-view.rq", p.inPlace.quadMaps, "application/sparql-query", $("oldSaid")) }, "Save its definition first"), el("span", { class: "said", id: "oldSaid", role: "status" }))),
+        choice("Keep it, and publish this one under another name", otherName(p))) : el("div", { class: "row", style: "margin-top:10px" }, go),
+      p.published ? [removeButton(p.base), oneOfEach(p.inPlace)].flat() : null);
     tech(p.rules ? part("Inference rules", el("label", { for: "engine", class: "sub" }, `${p.rules} shared terms, by what this server supports`), engine, engineNote, ...Object.entries(p.unsupported).map(([k, why]) => el("div", { class: "hint" }, el("b", {}, ENGINE_NAMES[k][0]), ": not available. " + why))) : null,
       part(p.published ? "The views that would replace them" : "The views Virtuoso will create", graphList(p.graphs.data, p.graphs.ontology, p.graphs.mapping), codeblock(p.quadMaps, "SPARQL", "Quad maps, as Virtuoso writes them")),
-      ...(p.published ? inPlace(p.inPlace) : []), recheck());
+      ...(p.published ? inPlace(p.inPlace) : []), recheck(auditButton()));
   } catch (e) { failed($("viewsStatus"), e); fill($("viewsResult"), recheck()); }
 }
 // What is published, read from the server: a link to one of each, and the views themselves for the panel.
@@ -1292,20 +1378,20 @@ async function publishViews(base, openTables, engine, replace = false) {
   fill($("viewsPlanBox")); fill($("viewsResult")); tech(); working($("viewsStatus"), replace ? "Trying the new version, then replacing the old one…" : "Publishing…");
   try {
     const r = await api("/api/views/publish", { base, openTables, engine, replace });
-    fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : "err") }, r.published ? (replace ? "Published. The earlier version was replaced." : "Published.") : r.kept ? "Not published: Virtuoso did not take the new version. The earlier one is still there, untouched." : "Not published. What had been made was removed again."));
+    fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : r.cancelled && (r.kept || r.undone) ? "" : "err") }, r.published ? (replace ? "Published. The earlier version was replaced." : "Published.") : r.cancelled ? (r.kept ? "Cancelled. The earlier version is still there, untouched." : r.undone ? "Cancelled. Nothing was published, and what had been made was removed again." : "Cancelled, but some of what had been made could not be removed.") : r.damage ? "Not published. Nothing was changed." : r.kept ? "Not published: Virtuoso did not take the new version. The earlier one is still there, untouched." : "Not published. What had been made was removed again."));
     S.published = r.published ? "yes" : r.kept ? "older" : false; drawPath(); if (S.target) drawTarget();
     const smooth = r.published && r.steps.every((s) => s.status === "done"), steps = part("What was done", stepList(r.steps));   // a step that failed is for everyone to see
-    fill($("viewsResult"), smooth ? null : steps, oneOfEach(r.inPlace), r.published ? removeButton(base) : null, r.published ? null : el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Try again")));
+    fill($("viewsResult"), r.damage ? damaged(r.damage) : null, smooth || (r.damage && !r.published) ? null : steps, oneOfEach(r.inPlace), r.published ? removeButton(base) : null, r.published ? null : el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Try again")));
     tech(...inPlace(r.inPlace), smooth ? steps : null,
       r.trials.length ? part("Asked in shared terms", ...r.trials.map((t) => el("div", { class: "trial" },
         el("div", {}, el("span", { class: "badge " + (t.ok ? "ok" : "bad") }, t.ok ? "ok" : "wrong"), ` ${t.found} found with the rules, ${t.without} without. Your own terms give ${t.expected}.`), codeblock(t.query, "SPARQL", "On this Virtuoso server", { run: t.url })))) : null,
       r.checks.length ? part("How the IRIs answered", el("ul", {}, ...r.checks.map((c) => el("li", {}, el("span", { class: "badge " + (c.ok ? "ok" : "bad") }, c.ok ? "ok" : "failed"), ` ${c.iri} to ${c.as}: ${c.detail}`)))) : null);
-  } catch (e) { failed($("viewsStatus"), e); }
+  } catch (e) { failed($("viewsStatus"), e); fill($("viewsResult"), recheck()); }
 }
 const removeButton = (base) => el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: async () => {
   fill($("viewsPlanBox")); fill($("viewsResult")); tech(); working($("viewsStatus"), "Removing…");
-  try { const r = await api("/api/views/remove", { base }); fill($("viewsStatus"), el("div", { class: "status " + (r.removed ? "ok" : "err") }, r.removed ? "Removed. The tables were not touched." : "Some of it could not be removed.")); S.published = false; drawPath(); if (S.target) drawTarget(); const steps = part("What was done", stepList(r.steps)); tech(r.removed ? steps : null); fill($("viewsResult"), r.removed ? null : steps, el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Publish again"))); }
-  catch (e) { failed($("viewsStatus"), e); }
+  try { const r = await api("/api/views/remove", { base }); fill($("viewsStatus"), el("div", { class: "status " + (r.removed ? "ok" : "err") }, r.removed ? "Removed. The tables were not touched." : r.damage ? "Not removed. Nothing was changed." : "Some of it could not be removed.")); if (!r.damage || r.removed) S.published = false; drawPath(); if (S.target) drawTarget(); const steps = part("What was done", stepList(r.steps)); tech(r.removed ? steps : null); fill($("viewsResult"), r.damage ? damaged(r.damage) : null, r.removed || r.damage ? null : steps, el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Publish again"))); }
+  catch (e) { failed($("viewsStatus"), e); fill($("viewsResult"), recheck()); }
 } }, "Remove these RDF Views"));
 
 const ossieKind = () => document.querySelector("input[name=ossieDoc]:checked").value;
@@ -1508,7 +1594,10 @@ drawPrefixes(COMMON);
 $("reuseAdd").addEventListener("click", () => addOntology());
 $("reuseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(prefixTimer); addOntology(); } });
 $("reuseApply").addEventListener("click", () => applyReuse(reuseChoices()));
-$("reuseClear").addEventListener("click", () => applyReuse({}));
+$("reuseClear").addEventListener("click", () => {
+  for (const [own, several] of Object.entries(S.reuse.suggested)) for (const x of several) if (!x.ask) S.nav.declined.add(own + "|" + x.iri);
+  applyReuse({});
+});
 $("techToggle").addEventListener("click", () => { S.techOpen = $("viewsTech").hidden; drawTech(); });
 $("baseIri").addEventListener("keydown", (e) => { if (e.key === "Enter") applyBase(); });
 $("downloadOssie").addEventListener("click", () => download(`ossie-${ossieKind() === "semanticModel" ? "semantic-model" : ossieKind()}.yaml`, (S.ossieDocs || {})[ossieKind()] || "", "text/yaml", $("ossieSaid")));

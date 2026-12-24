@@ -63,6 +63,19 @@ database the tables are in. Each has one main button, and any step can be return
 The level changes what is shown, never what is done, and is remembered. A card can be opened in full at any level. Whatever
 needs a decision, such as making tables public, is shown at every level.
 
+**Some sources are asked differently** (`demo/sources.py`). ODBC's catalog functions always come first; these are exceptions for faults and
+costs that were met. The schema chosen is asked for by name, as listing everything takes minutes on SQL Server and may never end on Oracle
+(with "% (all)", Oracle's own schemas are left out). Where a driver fails, the engine answers in SQL: SQLite for columns (OpenLink's 9.0 driver),
+MySQL for the keys and columns of tables whose names need quotes, and PostgreSQL for long view definitions, in pieces. Tables and columns named like
+one of Virtuoso's own words, such as `returns`, are quoted in the mapping.
+
+**Cancel anything that takes too long** by clicking its throbber, the turning ring with a cross in it. Reading stops at once where the ODBC
+driver can cut a statement short. Where it cannot, the work stops before its next statement, and the page stops waiting after five
+seconds. Informix's driver, for one, may let a single heavy query run to its end. Virtuoso's is never asked, because 08.03's ends the whole
+process if a statement is cancelled from another thread. Publishing and attaching stop between steps: what had been made is
+removed again, and tables attached so far stay and can be detached. Once an earlier version is being taken down, or a removal or repair
+has begun, it is too late, and the page says so.
+
 The app in `demo/` is a stdlib HTTP server bound to `127.0.0.1:8765`, with one static page.
 See Setup above for how to start it.
 
@@ -181,6 +194,12 @@ name does not suit, the reason is given.
 The demo checks that an ontology you added declares the term, and that it is of the right kind. Whether it *means* the same is
 for you to judge; a shared name is only a hint.
 
+The cross-references also say how the shared terms relate to each other. Where an ontology states that one of its classes or properties is
+equivalent to one of another that is loaded, as Schema.org and FOAF both do for `Person`, that is repeated. Two classes of the same name that
+were chosen for one class, but that no ontology relates, such as `schema:Organization` and `foaf:Organization`, are taken to be equivalent, under a
+comment that says so; to avoid it, use only one of them. Each shared term is declared, with its label and where it is defined, so that the
+document can be reasoned over by itself. The inference rules follow equivalents too.
+
 ### Tables that describe two things
 
 Each row of `Customers` is a company and a person to contact there, and one class cannot be both. With an ontology added that has
@@ -239,8 +258,10 @@ read live. The source may be that server itself, or any other database that it c
 3. **Check.** One row and one ontology term are fetched over HTTP: a program must get RDF that describes them, and a browser
    a `303` to a page about them. If inference rules were made, up to three questions in shared terms are asked too, with and
    without the rules, and compared with the same questions in your own terms.
-4. **Replace.** If an earlier version is published at the same base IRI, the page says whether it is up to date, and offers
-   **Replace with this version**. The new quad maps are first created under another name and dropped again; only if Virtuoso takes them
+4. **Replace, or keep both.** If an earlier version is published at the same base IRI, the page says whether it is up to date and
+   offers two ways on. **Replace the published view** names the view and its quad map, lets you save its definition, and needs a tick.
+   **Keep it, and publish this one under another name** takes a new name, which gives a new base IRI, and leaves the old one as it is.
+   When replacing, the new quad maps are first created under another name and dropped again; only if Virtuoso takes them
    is the old version removed and the new one published. In between, for some seconds, the IRIs do not answer.
 5. **Look closer.** **Show the technical details** opens a panel with the published views as they are on the server, what was done, and
    how the IRIs answered; the same link closes it. It starts closed at the Guided level and open at the others.
@@ -249,6 +270,11 @@ read live. The source may be that server itself, or any other database that it c
 - **The terms are described beside the rows.** The ontology goes into its own graph and into the graph of the views, because a page
   about a row links to its class in that same graph. For this the quad maps are made without Virtuoso's `option (exclusive)`, which
   hides stored triples in a view's graph.
+- **Virtuoso's record of its views is checked** before and after publishing, replacing and removing, with its own audit
+  (`RDF_AUDIT_METADATA`, level 1). If the record is damaged, as a crash can leave it, every quad map statement fails, so nothing is
+  changed and the page offers a repair. When only left-over pieces are damaged, which no quad map leads to, the repair copies them to a graph
+  `urn:auto-ontology-odbc-demo:metadata-copy:…` and takes them out; Virtuoso 08.03.3335 mends those at none of its audit levels. Otherwise
+  Virtuoso's own repair, level 2, is offered, after a backup. **Check Virtuoso's metadata**, in the technical details, does the check alone.
 - **It can make data public.** The tables must be readable by the SPARQL account, so anyone who can reach the server's
   `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.
 - **The base IRI must be on that server,** with a folder of its own. Existing graphs and virtual directories are never
@@ -267,7 +293,7 @@ read live. The source may be that server itself, or any other database that it c
 
 The views are always made in Virtuoso, so if the tables are in Informix, PostgreSQL, SQL Server or any other ODBC source, the Publish
 step first asks which Virtuoso server to use. It starts with the local one if its credential is stored. Then
-**Let Virtuoso read these tables** attaches them there, and publishing goes on as for Virtuoso's own.
+**Generate the RDF Views** attaches the tables that server does not have yet, one at a time, and goes on to the review, as for Virtuoso's own.
 
 - **The DSN must exist on Virtuoso's machine,** under the same name, as that server makes the connection. The page says so if it
   does not. A source opened by a File DSN or a direct driver connection cannot be published.
@@ -281,7 +307,7 @@ step first asks which Virtuoso server to use. It starts with the local one if it
   and never what was there before. It works in a later session too. Tables that published views read are kept.
   Nothing changes in the source.
 
-Attaching takes about four seconds a table on Informix. Tested from Virtuoso 08.03.3335 with Informix (customers, orders, items and states).
+Attaching takes about four seconds a table on Informix, and 25 on a remote SQL Server. Tested from Virtuoso 08.03.3335 with Informix (customers, orders, items and states).
 Tables from SQLite can be attached, but see above for why they are not published.
 
 ### Inference rules

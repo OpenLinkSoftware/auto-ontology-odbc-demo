@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import r2rml
-from ontologies import Link, Ontology, hierarchy
+from ontologies import Link, Ontology, equivalents, hierarchy
 
 
 @dataclass(frozen=True)
@@ -31,13 +31,16 @@ class Rule:
 
 
 def derive(links: list[Link], maps: list[r2rml.ClassMap], ontologies: list[Ontology], base: str) -> list[Rule]:
-    """One rule for every shared term the cross-references reach, those above the ones named included."""
+    """One rule for every shared term the cross-references reach, those above the ones named, and equivalent to them, included."""
     ns = base + "ontology#"
     of = {m.term: m.term for m in maps if m.key}
     of |= {p: m.term for m in maps if m.key for p in [*(v[0] for v in m.values), *(link[0] for link in m.links)]}
     above: dict[str, list[str]] = {}
     for _, low, high in hierarchy(links, ontologies):
         above.setdefault(low, []).append(high)
+    for _, one, other in (pair for several in equivalents(links, ontologies) for pair in several):
+        above.setdefault(one, []).append(other)
+        above.setdefault(other, []).append(one)
     found: dict[tuple[str, str], dict[Source, None]] = {}
     for link in links:
         if link.relation == "close" or link.own not in of:

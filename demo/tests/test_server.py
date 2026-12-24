@@ -513,3 +513,26 @@ def test_awkward_column_names_survive_in_templates_and_turtle() -> None:
     mapping = Graph().parse(data=text)
     assert str(next(mapping.objects(None, RR.template))) == 'http://example.com/T/{"a\\{b\\}"}#this'
     assert str(next(mapping.objects(None, RR.column))) == '"say ""hi"""'
+
+
+@pytest.mark.parametrize("name", ["shop", "Größe: a #1 'shop'", "a long name " * 12])
+def test_every_ossie_document_says_what_it_is(shop, name: str) -> None:
+    shop.db.database_name = name
+    made = server.ossie_documents(shop.db, shop.data)
+    documents = {k: server.yaml.safe_load(made[k]) for k in ("ontology", "semanticModel", "mapping")}
+    assert all(d["description"] for d in documents.values())
+    model = documents["semanticModel"]
+    assert list(model)[:3] == ["version", "name", "description"]
+    assert model["name"].strip() == name.strip() and name.strip() in model["description"] and model["datasets"]
+
+
+def test_a_description_the_converter_gives_is_kept() -> None:
+    text = "name: x\ndescription: its own\ndatasets: []\n"
+    assert server._described(text, "x") == text
+
+
+def test_the_described_semantic_model_can_be_read_back(shop) -> None:
+    from ossie_nvidia_auto_ontology import convert_ossie_to_auto_ontology
+
+    back = server.yaml.safe_load(convert_ossie_to_auto_ontology(server.ossie_documents(shop.db, shop.data)["semanticModel"]))
+    assert {t["name"] for d in back["data_layer"]["databases"] for s in d["schemas"] for t in s["tables"]} >= {"Customers", "Orders"}

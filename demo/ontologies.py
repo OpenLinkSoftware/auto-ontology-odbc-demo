@@ -54,6 +54,7 @@ class Term:
     comment: str = ""
     above: tuple[str, ...] = ()  # the classes or properties it is directly a kind of
     applies: tuple[str, ...] = ()  # of a property: the classes it is for, if the ontology says
+    same: tuple[str, ...] = ()  # the terms, of any ontology, that this one says are equivalent to it
 
 
 @dataclass(frozen=True)
@@ -244,7 +245,8 @@ def _terms(graph: Graph) -> dict[str, Term]:
         iri: Term(iri, kind, _text(graph, URIRef(iri), RDFS.label, SKOS.prefLabel) or local_name(iri),
                   _text(graph, URIRef(iri), RDFS.comment, SKOS.definition, DCTERMS.description)[:240],
                   tuple(sorted(str(o) for p in (RDFS.subClassOf, RDFS.subPropertyOf) for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef) and str(o) != iri)),
-                  tuple(sorted({str(o) for p in _APPLIES for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef)})) if kind != "class" else ())
+                  tuple(sorted({str(o) for p in _APPLIES for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef)})) if kind != "class" else (),
+                  tuple(sorted({str(o) for p in (OWL.equivalentClass, OWL.equivalentProperty) for o in graph.objects(URIRef(iri), p) if isinstance(o, URIRef) and str(o) != iri})))
         for iri, kind in sorted(kinds.items())
     }
 
@@ -443,34 +445,88 @@ def map_shared(links: list[Link], maps: list[r2rml.ClassMap]) -> None:
         m.also.update({p: direct[p] for p in [*(v[0] for v in m.values), *(link[0] for link in m.links)] if p in direct})
 
 
-def hierarchy(links: list[Link], ontologies: list[Ontology]) -> list[tuple[str, str, str]]:
-    """What the shared ontologies say is above the terms linked to: (kind, lower, higher), as far up as they go."""
+def _reached(links: list[Link], ontologies: list[Ontology]) -> tuple[dict[str, Term], dict[str, set[str]]]:
+    """The shared terms that the cross-references lead to, upwards and to their equivalents, and which of all terms are said to be equivalent."""
     terms = {iri: t for o in ontologies for iri, t in o.terms.items()}
-    out, seen = [], set()
+    same: dict[str, set[str]] = {}
+    for iri, t in terms.items():
+        for other in t.same:
+            if other in terms and (terms[other].kind == "class") == (t.kind == "class"):  # it is enough that one of the two says it
+                same.setdefault(iri, set()).add(other)
+                same.setdefault(other, set()).add(iri)
+    out: dict[str, Term] = {}
     todo = [link.iri for link in links if link.relation != "close"]
     while todo:
         iri = todo.pop(0)
-        if iri in seen or iri not in terms:
-            continue
-        seen.add(iri)
-        for higher in terms[iri].above:
-            if higher in terms:
-                out.append(("class" if terms[iri].kind == "class" else "property", iri, higher))
-                todo.append(higher)
-    return out
+        if iri not in out and iri in terms:
+            out[iri] = terms[iri]
+            todo += [*terms[iri].above, *sorted(same.get(iri, ()))]
+    return out, same
+
+
+def hierarchy(links: list[Link], ontologies: list[Ontology]) -> list[tuple[str, str, str]]:
+    """What the shared ontologies say is above the terms linked to: (kind, lower, higher), as far up as they go."""
+    reached, _ = _reached(links, ontologies)
+    return [("class" if t.kind == "class" else "property", iri, higher) for iri, t in reached.items() for higher in t.above if higher in reached]
+
+
+def equivalents(links: list[Link], ontologies: list[Ontology]) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    """Which shared terms are one and the same, as (kind, one, other): those the ontologies say, and those taken to be.
+
+    Two classes of one name, chosen for the same class of the demo's own, are taken to be the same where no ontology relates them,
+    as schema:Organization and foaf:Organization are not. Only what is not already said, or follows from it, is added.
+    """
+    reached, same = _reached(links, ontologies)
+    said = sorted({(("class" if reached[a].kind == "class" else "property"), *sorted((a, b))) for a in reached for b in same.get(a, ()) if b in reached})
+    group = {iri: iri for iri in reached}
+
+    def head(iri: str) -> str:
+        while group[iri] != iri:
+            iri = group[iri]
+        return iri
+
+    for _, a, b in said:
+        group[head(a)] = head(b)
+    taken = []
+    first: dict[tuple[str, str], str] = {}
+    for link in links:
+        if link.relation in ("kind", "same") and link.iri in reached and reached[link.iri].kind == "class":
+            one = first.setdefault((link.own, _same(local_name(link.iri))), link.iri)
+            if head(one) != head(link.iri):
+                group[head(one)] = head(link.iri)
+                taken.append(("class", *sorted((one, link.iri))))
+    return said, sorted(taken)
+
+
+_DECLARED = {"class": "owl:Class", "object": "owl:ObjectProperty", "datatype": "owl:DatatypeProperty", "property": "rdf:Property"}
+
+
+def _quoted(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
 def cross_references(links: list[Link], maps: list[r2rml.ClassMap], ontologies: list[Ontology], base: str) -> str:
     """The TBox mapping: the demo's terms related to shared ones, with the part of their hierarchy that matters."""
     classes = {m.term for m in maps}
     lines = [
-        f"@prefix : <{base}ontology#> .", "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+        f"@prefix : <{base}ontology#> .", "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .", "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
         "@prefix owl: <http://www.w3.org/2002/07/owl#> .", "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .", "",
         "# This ontology's terms and the shared ones", *(f":{x.own} {RELATIONS[x.relation][x.own not in classes]} <{x.iri}> ." for x in links)]
-    above = hierarchy(links, ontologies)
-    if above:
+    above, (said, taken) = hierarchy(links, ontologies), equivalents(links, ontologies)
+    if above or said:
         lines += ["", "# What the shared ontologies say about those terms",
-                  *(f"<{low}> {RELATIONS['kind'][kind != 'class']} <{high}> ." for kind, low, high in above)]
+                  *(f"<{low}> {RELATIONS['kind'][kind != 'class']} <{high}> ." for kind, low, high in above),
+                  *(f"<{one}> {RELATIONS['same'][kind != 'class']} <{other}> ." for kind, one, other in said)]
+    if taken:
+        lines += ["", "# Taken to be the same here: they share a name and were chosen for one class, though no ontology relates them",
+                  *(f"<{one}> {RELATIONS['same'][0]} <{other}> ." for _, one, other in taken)]
+    reached, _ = _reached(links, ontologies)
+    used = {**reached, **{x.iri: o.terms[x.iri] for x in links for o in ontologies if x.iri in o.terms}}  # a near match too
+    if used:
+        # So that this document can be read, and reasoned over, without fetching the others.
+        source = {iri: o.iri for o in ontologies for iri in o.terms}
+        lines += ["", "# The shared terms themselves, which their own ontologies define",
+                  *(f"<{iri}> a {_DECLARED[t.kind]} ; rdfs:label {_quoted(t.label)}@en ; rdfs:isDefinedBy <{source[iri]}> ." for iri, t in sorted(used.items()))]
     linked = {x.own for x in links}
     alone = [t["term"] for t in targets(maps) if t["term"] not in linked]
     if alone and ontologies:

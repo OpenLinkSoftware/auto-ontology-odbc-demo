@@ -14,12 +14,19 @@ BAD_IRI = re.compile(r"[\x00-\x20<>\"{}|\\^`]")
 
 # Words a query cannot use bare as a column name. Quoting one that did not need it is harmless to a processor
 # that follows the standard, so this errs towards common names.
-_RESERVED = frozenset(
-    "all and any as asc between by case check column constraint create current_date current_time current_timestamp "
-    "default delete desc distinct drop else end exists fetch for foreign from full grant group having in index inner "
-    "insert into is join key left like limit not null of offset on option or order outer primary references right "
-    "select set table then to top union unique update user using value values view when where with".split()
-)
+# Common SQL words, and every one that Virtuoso 08.03 refuses as a bare table name, as tried: RETURNS and LANGUAGE among them.
+_RESERVED = frozenset((
+    "add after aggregate all alter and any array as asc attach authorization before begin best between bigint binary bitmap breakup by call cascade case "
+    "cast char character check checkpoint close cluster coalesce collate column commit compress constraint continue convert corresponding count create "
+    "cross cube current current_date current_time current_timestamp cursor date datetime decimal declare default delete desc distinct do double drop "
+    "dynamic else elseif encoding end escape except execute exists exit external extract fetch float for foreign found from full function goto grant group "
+    "grouping handler hash having identified identity if in index inner insert int integer intersect interval into is join key language left like limit log "
+    "long loop max min modify module natural new nonincremental not null nullif numeric nvarchar of off offset old on open option or order outer over "
+    "partition password percent persistent precision prefetch primary privileges procedure public purge quietcast real ref references rename replication "
+    "return returns revoke right role rollback rollup schema select set sets shutdown snapshot soft some sparql specific sqlcode sqlexception sqlstate "
+    "sqlwarning static sum sync table then ties time timestamp to top trigger under union unique update user using value values varbinary varchar view when "
+    "whenever where while with without work xml xpath"
+).split())
 
 
 @dataclass
