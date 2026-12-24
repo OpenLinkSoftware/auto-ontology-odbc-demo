@@ -3,9 +3,11 @@
 # pyodbc's macOS build asks `odbc_config` for flags, so a stand-in reports iODBC's.
 # -DSQL_OV_ODBC3_80: iODBC 3.52's headers predate ODBC 3.8; pyodbc only uses the
 # constant if a caller opts into odbcversion="3.8".
+# $OUT defaults to the folder demo/run_iodbc.sh reads.
 # Use:  PYTHONPATH="$OUT" <python> ...     (shadows the unixODBC-linked pyodbc)
 set -eu
-OUT="${OUT:-$TMPDIR/pyodbc_iodbc}"; SRC="${SRC:-$TMPDIR/pyodbc-src}"; VER=5.5.0
+ROOT="${0:A:h:h}"
+OUT="${OUT:-$ROOT/demo/.pyodbc-iodbc}"; SRC="${SRC:-$TMPDIR/pyodbc-src}"; VER=5.5.0
 PY="${PY:?Set PY to the python of the environment the demo will run in}"
 
 mkdir -p "$SRC" "$TMPDIR/fakebin"
