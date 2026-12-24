@@ -134,9 +134,16 @@ class Plan:
     quad_maps: str
     classes: list[str]
     private_tables: list[str]
+    tables: list[str] = field(default_factory=list)
     collisions: list[str] = field(default_factory=list)
     rules: list[inference.Rule] = field(default_factory=list)
     engines: list[str] = field(default_factory=list)  # those this server has, the one to prefer first
+    written: dict[str, str] = field(default_factory=dict)  # rules edited by hand, by kind
+
+    @property
+    def fingerprint(self) -> str:
+        """Tells one version of what is published from another."""
+        return hashlib.sha256("\0".join([self.ontology_ttl, self.mapping_ttl, *(f"{k}{v}" for k, v in sorted(self.written.items()))]).encode()).hexdigest()
 
 
 # --- before anything is written ---------------------------------------------------------------------------
@@ -172,6 +179,12 @@ def is_ours(remote: Remote, names: Names) -> bool:
         f"SPARQL DEFINE input:storage \"\" SELECT (COUNT(*) AS ?n) FROM <{names.mapping}> WHERE {{ <{names.mapping}> <{MARK}> \"{MARKED_BY}\" }}") or 0))
 
 
+def published_version(remote: Remote, names: Names) -> str:
+    """The fingerprint of what is published under this base IRI; empty if it was made before they were kept."""
+    frame = remote.db.execute(f"SPARQL DEFINE input:storage \"\" SELECT ?v FROM <{names.mapping}> WHERE {{ <{names.mapping}> <{names.mapping}version> ?v }}")
+    return str(frame.iloc[0, 0]).rstrip("\x00") if len(frame) else ""
+
+
 def _collisions(remote: Remote, names: Names) -> list[str]:
     if is_ours(remote, names):
         return ["RDF Views made by this demo are already published under this base IRI. Remove them first."]
@@ -195,13 +208,8 @@ def _private(remote: Remote, tables: list[str]) -> list[str]:
     return out
 
 
-def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, classes: list[str], tables: list[str],
-            rules: list[inference.Rule] | None = None) -> Plan:
-    """Compile the mapping and report what publishing would do. Leaves nothing behind."""
-    names = Names(base)
-    lacking = missing(remote)
-    if lacking:
-        raise LinkedDataError("This Virtuoso server lacks " + ", ".join(lacking) + ". Publishing needs a build whose R2RML support makes rewrite rules.")
+def compile_mapping(remote: Remote, names: Names, mapping_ttl: str) -> str:
+    """The quad maps Virtuoso would make of a mapping. Leaves nothing behind."""
     scratch = names.base + "r2rml-preview#"
     try:
         remote.load(mapping_ttl, scratch)
@@ -210,8 +218,19 @@ def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, c
         remote.clear(scratch)
     if "create" not in quad_maps:
         raise LinkedDataError("Virtuoso made no quad maps from the mapping.")
-    return Plan(names, ontology_ttl, mapping_ttl, quad_maps, classes, _private(remote, tables), _collisions(remote, names), rules or [],
-                [engine for engine, procedure in ENGINES.items() if has(remote, procedure)] if rules else [])
+    return quad_maps
+
+
+def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, classes: list[str], tables: list[str],
+            rules: list[inference.Rule] | None = None, written: dict[str, str] | None = None) -> Plan:
+    """Compile the mapping and report what publishing would do. Leaves nothing behind."""
+    names = Names(base)
+    lacking = missing(remote)
+    if lacking:
+        raise LinkedDataError("This Virtuoso server lacks " + ", ".join(lacking) + ". Publishing needs a build whose R2RML support makes rewrite rules.")
+    quad_maps = compile_mapping(remote, names, mapping_ttl)
+    return Plan(names, ontology_ttl, mapping_ttl, quad_maps, classes, _private(remote, tables), tables, _collisions(remote, names), rules or [],
+                [engine for engine, procedure in ENGINES.items() if has(remote, procedure)] if rules else [], written or {})
 
 
 # --- publishing and removing ------------------------------------------------------------------------------
@@ -298,14 +317,15 @@ def _make_rules(remote: Remote, plan: Plan, engine: str) -> str:
     if engine == "builtin":
         return f"rule set <{names.rule_set}>"
     library = names.library(engine)
+    text = plan.written.get(engine) or (inference.macros(plan.rules, library) if engine == "macros" else getattr(inference, engine)(plan.rules))
     if engine != "macros":
-        remote.load(getattr(inference, engine)(plan.rules), names.rules)
+        remote.load(text, names.rules)
     _note(remote, names, engine)
     if engine == "shacl":
         remote.db.execute(f"SELECT DB.DBA.SHACL_RULES_COMPILE_GRAPH('{names.rules}', '{library}')")
     else:
-        remote.define(inference.macros(plan.rules, library) if engine == "macros" else remote.text(f"DB.DBA.SPARQL_SPIN_GRAPH_TO_DEFSPIN('{names.rules}')"))
-    return f"{len(plan.rules)} rules in the library <{library}>, and the rule set <{names.rule_set}>"
+        remote.define(text if engine == "macros" else remote.text(f"DB.DBA.SPARQL_SPIN_GRAPH_TO_DEFSPIN('{names.rules}')"))
+    return ("Edited rules" if engine in plan.written else f"{len(plan.rules)} rules") + f" in the library <{library}>, and the rule set <{names.rule_set}>"
 
 
 def try_rules(remote: Remote, plan: Plan, engine: str) -> list[dict[str, Any]]:
@@ -358,7 +378,7 @@ def publish(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
         raise LinkedDataError("The server's public SPARQL account cannot read these tables. Allow it, or nothing can be looked up.")
     if engine and engine not in plan.engines:
         raise LinkedDataError("This server cannot make rules of that kind.")
-    mark = f'<{names.mapping}> <{MARK}> "{MARKED_BY}" .\n'
+    mark = f'<{names.mapping}> <{MARK}> "{MARKED_BY}" ; <{names.mapping}version> "{plan.fingerprint}" .\n'
     ok = steps.run("Load the R2RML mapping", lambda: (remote.load(mark, names.mapping), remote.load(plan.mapping_ttl, names.mapping), f"<{names.mapping}>")[-1])
     ok = ok and steps.run("Load the ontology", lambda: (remote.load(plan.ontology_ttl, names.ontology), f"{remote.triples(names.ontology)} triples in <{names.ontology}>")[-1])
 
@@ -389,6 +409,45 @@ def publish(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
         if not all(t["ok"] for t in tried):
             steps[-1]["status"] = "failed"
     return {"published": True, "steps": list(steps), "entities": entities, "checks": checks, "trials": tried}
+
+
+def try_out(remote: Remote, plan: Plan) -> str:
+    """Create the plan's quad maps under another name and drop them, to learn whether Virtuoso takes them."""
+    base = plan.names.base
+    names = Names(base[:-1] + "-trial/")
+    if remote.triples(names.mapping) or has_quad_map(remote, names):
+        raise LinkedDataError(f"Something is already at {names.base}, which is needed to try the new version out.")
+    try:
+        remote.load(plan.mapping_ttl.replace(base, names.base), names.mapping)
+        remote.define(remote.text(f"DB.DBA.R2RML_MAKE_QM_FROM_G('{names.mapping}', '{names.data}')"))
+        if not has_quad_map(remote, names):
+            raise LinkedDataError("Virtuoso reported no error, but the quad map is not there.")
+    finally:
+        if has_quad_map(remote, names):
+            remote.define(f"DROP SILENT QUAD MAP <{quad_map_iri(names)}>")
+        remote.clear(names.mapping)
+    return "Virtuoso takes it"
+
+
+def replace(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", get: Callable[[str, str], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Publish *plan* in place of what this demo published before under the same base IRI, which stays until the new one was tried."""
+    if not is_ours(remote, plan.names):
+        raise LinkedDataError("Nothing made by this demo is published under this base IRI.")
+    if plan.private_tables and not open_tables:
+        raise LinkedDataError("The server's public SPARQL account cannot read these tables. Allow it, or nothing can be looked up.")
+    if engine and engine not in plan.engines:
+        raise LinkedDataError("This server cannot make rules of that kind.")
+    steps = _Steps()
+    if not steps.run("Try the new version out", lambda: try_out(remote, plan)):
+        return {"published": False, "kept": True, "steps": list(steps), "entities": [], "checks": [], "trials": []}
+    gone = remove(remote, plan.names.base)
+    steps += gone["steps"]
+    if not gone["removed"]:
+        return {"published": False, "steps": list(steps), "entities": [], "checks": [], "trials": []}
+    # Taking the old one down also took back what it had let the public read, so that is given again.
+    plan.private_tables = _private(remote, plan.tables)
+    done = publish(remote, plan, open_tables=True, engine=engine, get=get)
+    return {**done, "steps": [*steps, *done["steps"]]}
 
 
 def samples(remote: Remote, plan: Plan) -> list[dict[str, Any]]:

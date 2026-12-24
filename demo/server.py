@@ -55,10 +55,13 @@ from auto_ontology.connectors.registry import (  # noqa: E402
     redact_connection_string,
 )
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
+import edits  # noqa: E402
 import linkeddata  # noqa: E402
 import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import rules  # noqa: E402
+import selection  # noqa: E402
+import twothings  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
     convert_auto_ontology_to_ossie_ontology,
@@ -263,7 +266,11 @@ class Session:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.db: Any = None
-        self.data: dict[str, Any] = {}
+        self.full: dict[str, Any] = {}  # all that ingestion read
+        self.data: dict[str, Any] = {}  # the tables chosen from it, which is what everything else works on
+        self.picked: set[selection.Name] = set()  # empty means all
+        self.keys: dict[selection.Name, list[str]] = {}  # chosen for tables and views that declare none
+        self.key_checks: dict[Any, dict[str, str]] = {}
         self.meta: dict[str, Any] = {}
         self.extract_seconds = 0.0
         self.form: dict[str, Any] = {}  # how it was opened, for the publisher's own connection
@@ -275,7 +282,8 @@ class Session:
                 self.db.close()
             except Exception:  # noqa: BLE001
                 pass
-        self.db, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}
+        self.db, self.full, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}, {}
+        self.picked, self.keys, self.key_checks = set(), {}, {}
 
 
 SESSION = Session()
@@ -489,7 +497,7 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
         if home and home not in names:
             names.insert(0, home)
         NAV.form, NAV.home, NAV.default, NAV.dbs = dict(form), home, "" if catalog else home, {home: db}
-        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "home": home,
+        return {"url": url, "dbms": db.dbms_name.strip(), "dialect": db.dialect, "catalogs": names, "selectable": True, "home": home,
                 "user": _name(db._getinfo(47))}  # SQL_USER_NAME
 
 
@@ -592,6 +600,71 @@ def api_object(body: dict[str, Any]) -> dict[str, Any]:
                 "primaryKeys": _part(primary), "foreignKeys": _part(outgoing), "referencedBy": _part(incoming)}
 
 
+JOIN_CAP = 20  # tables; each costs a catalog call
+
+
+def api_join(body: dict[str, Any]) -> dict[str, Any]:
+    """A query for each group of the chosen tables that foreign keys link, and the names of those with no link."""
+    chosen = [(t.get("schema") or "", t["name"]) for t in body.get("tables") or []]
+    wanted = chosen[:JOIN_CAP]
+    with NAV.lock:
+        db = NAV.db(body.get("catalog") or "")
+        edges: list[tuple[tuple[str, str], tuple[str, str], list[tuple[str, str]]]] = []  # child, parent, (child, parent) columns
+        for schema, name in wanted:
+            catalog = {"foreignCatalog": db._catalog} if db._catalog else {}
+            try:
+                rows = db._catalog_rows("foreignKeys", foreignTable=name, foreignSchema=schema or None, **catalog)
+            except pyodbc.Error:
+                continue  # a driver without foreign keys, or an object that has none: nothing to join on
+            keys: list[tuple[Any, list[tuple[str, str]]]] = []
+            for r in rows:
+                parent, label = (_name(r[1]), _name(r[2])), (_name(r[1]), _name(r[2]), _cell(r, 11))
+                if parent not in wanted or parent == (schema, name) or not db._in_scope(r[0]):
+                    continue
+                if not keys or keys[-1][0] != label or _cell(r, 8) == 1:
+                    keys.append((label, []))
+                keys[-1][1].append((_name(r[7]), _name(r[3])))
+            edges += [((schema, name), label[:2], pairs) for label, pairs in keys]
+
+        def reach(start: tuple[str, str], free: list[tuple[str, str]]) -> list[tuple[tuple[str, str], list[str]]]:
+            """*start* and the tables it refers to, directly or through others, each with its join condition.
+
+            Never the other way, to tables that refer to one here: two of those would multiply each other's rows.
+            """
+            joined = {start: []}
+            while True:
+                step = next(((c, p, on) for c, p, on in edges if c in joined and p in free and p not in joined), None)
+                if step is None:
+                    return list(joined.items())
+                child, parent, pairs = step
+                q = db._quote_name
+                joined[parent] = [f"{q(alias[child])}.{q(a)} = {q(alias[parent])}.{q(b)}" for a, b in pairs]
+
+        alias: dict[tuple[str, str], str] = {}
+        for table in wanted:
+            alias[table] = table[1] if table[1] not in alias.values() else f"{table[1]}_{len(alias) + 1}"
+        def query(group: list[tuple[tuple[str, str], list[str]]]) -> str:
+            q, columns = db._quote_name, {}
+            for (schema, name), _ in group:
+                columns[(schema, name)] = [_name(r[3]) for r in _listed(db, "columns", schema or None, ("catalog",), table=name) if _name(r[2]) == name]
+            seen = [c.casefold() for names in columns.values() for c in names]
+            # A name that several tables have is given its table's, so that the headings tell them apart.
+            lines = [", ".join(f"{q(alias[t])}.{q(c)}" + (f" AS {q(alias[t] + '_' + c)}" if seen.count(c.casefold()) > 1 else "") for c in names) or f"{q(alias[t])}.*"
+                     for t, names in columns.items()]
+            named = [f"{db.qualify(t[0] or None, t[1])} {q(alias[t])}" for t, _ in group]
+            source = named[0] + "".join(f"\n  LEFT JOIN {n} ON {' AND '.join(on)}" for n, (_, on) in zip(named[1:], group[1:]))
+            return limited_select(db.dialect, "\n" + source, 10, "\n  " + ",\n  ".join(lines)).replace(" FROM \n", "\nFROM ")
+
+        free, joins = list(wanted), []
+        while True:
+            best = max((reach(t, free) for t in free), key=len, default=[])
+            if len(best) < 2:
+                break
+            joins.append({"sql": _driver_call(lambda: query(best)), "tables": [t[1] for t, _ in best]})
+            free = [t for t in free if t not in dict(best)]
+        return {"joins": joins, "alone": [t[1] for t in free], "notLookedAt": len(chosen) - len(wanted)}
+
+
 def api_definition(body: dict[str, Any]) -> dict[str, Any]:
     """A view's text, where the engine has the standard information_schema.views; ODBC has no call for it."""
     quoted = {k: (body.get(k) or "").replace("'", "''") for k in ("schema", "name")}
@@ -649,7 +722,7 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             db.close()
             raise ApiError(_pyodbc_message(exc) if isinstance(exc, pyodbc.Error) else str(exc), 400, type(exc).__name__) from exc
-        SESSION.db, SESSION.data, SESSION.extract_seconds = db, data, elapsed
+        SESSION.db, SESSION.full, SESSION.data, SESSION.extract_seconds = db, data, data, elapsed
         SESSION.form = dict(form)
         tables = data["tables"]
         SESSION.meta = {"url": url, "catalog": catalog, "schemas": schemas, "available": available}
@@ -662,22 +735,76 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
             "schemasAvailable": available,
             "schemasSelected": schemas,
             "textCastType": db.text_cast_type,
-            "counts": {
-                "tables": int((tables["table_type"] == "base table").sum()) if len(tables) else 0,
-                "views": int((tables["table_type"] != "base table").sum()) if len(tables) else 0,
-                "columns": len(data["columns"]),
-                "pks": len(data["pks"]),
-                "fks": len(data["fks"]),
-            },
+            "counts": _counts(data),
             "extractSeconds": round(elapsed, 2),
             "sampleSql": suggested_sql(db, tables),
         }
+
+
+def _counts(data: dict[str, Any]) -> dict[str, int]:
+    tables = data["tables"]
+    base = int((tables["table_type"] == "base table").sum()) if len(tables) else 0
+    return {"tables": base, "views": len(tables) - base, "columns": len(data["columns"]), "pks": len(data["pks"]), "fks": len(data["fks"])}
 
 
 def _need_session() -> Session:
     if SESSION.db is None:
         raise ApiError("Connect first.", 409, "NotConnected")
     return SESSION
+
+
+KEY_CHECK_S = 10
+
+
+def _check_key(s: Session, table: selection.Name, key: list[str]) -> dict[str, str]:
+    """Whether *key* tells the rows of *table* apart, asked of the rows themselves."""
+    q = s.db._quote.strip()
+    names = [q + c.replace(q, q * 2) + q if q else c for c in key]
+    listed, of = ", ".join(names), s.db.qualify(table[0] or None, table[1])
+    try:
+        twice = f"{of} WHERE {' AND '.join(f'{n} IS NOT NULL' for n in names)} GROUP BY {listed} HAVING COUNT(*) > 1"
+        if len(s.db.execute(limited_select(s.db.dialect, twice, 1, listed), timeout_s=KEY_CHECK_S)):
+            return {"status": "duplicates", "detail": "Some rows have the same values here, so they would become one thing. Add a column that tells them apart."}
+        empty = f"{of} WHERE {' OR '.join(f'{n} IS NULL' for n in names)}"
+        if len(s.db.execute(limited_select(s.db.dialect, empty, 1, listed), timeout_s=KEY_CHECK_S)):
+            return {"status": "nulls", "detail": "Unique, but some rows have no value here. Those rows are left out."}
+    except StatementTimeout:
+        return {"status": "unknown", "detail": f"Not checked: it took more than {KEY_CHECK_S} seconds. Rows with the same values here become one thing."}
+    except pyodbc.Error as exc:
+        return {"status": "error", "detail": "These columns cannot identify rows: " + _pyodbc_message(exc)}
+    return {"status": "unique", "detail": "Different in every row."}
+
+
+def api_select(body: dict[str, Any]) -> dict[str, Any]:
+    """The selection. With ``tables`` ([] for all) and ``keys``, after making it what they say."""
+    s = _need_session()
+    dropped: list[str] = []
+    if "tables" in body:
+        try:
+            picked = {selection.find(s.full, t.get("schema") or "", t["name"]) for t in body["tables"]}
+            keys = {selection.find(s.full, k.get("schema") or "", k["name"]): list(dict.fromkeys(k["columns"])) for k in body.get("keys") or [] if k.get("columns")}
+            for table, key in keys.items():
+                selection.check_key(s.full, table, key)
+        except selection.SelectionError as exc:
+            raise ApiError(str(exc), 400, "SelectionError") from exc
+        for table, key in keys.items():
+            if (table, *key) not in s.key_checks:
+                s.key_checks[(table, *key)] = _check_key(s, table, key)
+        good = {t: k for t, k in keys.items() if s.key_checks[(t, *k)]["status"] not in ("duplicates", "error")}
+        s.picked, s.keys = picked, keys
+        s.data = selection.apply(s.full, picked, good)
+        links = s.cache.get("links") or []
+        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer", "edits", "splits", "left")}
+        if links:
+            still = {t["term"] for t in ontologies.targets(_maps(s))}
+            s.cache["links"] = [x for x in links if x.own in still]
+            dropped = [x.own for x in links if x.own not in still]
+    return {
+        "all": not s.picked, "of": len(s.full["tables"]), "picked": [{"schema": t[0], "name": t[1]} for t in sorted(s.picked)],
+        "counts": _counts(s.data), "leftOut": selection.left_out(s.full, s.picked), "dropped": dropped,
+        "keyless": [{**k, "key": (key := s.keys.get((k["schema"], k["name"]), [])), "check": s.key_checks.get(((k["schema"], k["name"]), *key))}
+                    for k in selection.keyless(s.full, s.picked)],
+    }
 
 
 def limited_select(dialect: str, qualified: str, n: int, columns: str = "*") -> str:
@@ -819,7 +946,7 @@ def api_extract(_: dict[str, Any]) -> dict[str, Any]:
         frame = s.data.get(key)
         if frame is None:
             continue
-        parts[key] = {"shape": [int(frame.shape[0]), int(frame.shape[1])], **frame_rows(frame, 6)}
+        parts[key] = {"shape": [int(frame.shape[0]), int(frame.shape[1])], **frame_rows(frame, ROW_CAP)}
     return {
         "databaseName": s.data.get("database_name"),
         "seconds": round(s.extract_seconds, 2),
@@ -1286,9 +1413,16 @@ def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], bas
     return {
         "turtle": r2rml.turtle(usable, base, db._getinfo(28)),  # SQL_IDENTIFIER_CASE
         "queryTurtle": r2rml.turtle(usable, base, db._getinfo(28), queries=True, quote=db._quote),
-        "tables": len(usable), "columns": sum(len(m.values) for m in usable),
+        "tables": len(done), "columns": sum(len(m.values) for m in usable),
         "links": sum(1 for m in usable for _, target, _ in m.links if target in terms), "skipped": skipped, "columnsLeftOut": unsaid,
     }
+
+
+def things(maps: list[r2rml.ClassMap]) -> list[dict[str, Any]]:
+    """The ontology in a few words: each kind of thing, what is known of it, and what it is linked to."""
+    mapped = {m.term for m in maps if m.key}
+    return [{"term": m.term, "named": bool(m.key), "isA": m.is_a, "values": [p.removeprefix(m.term + "_") for p, _, _ in m.values],
+             "links": [{"name": p.removeprefix(m.term + "_"), "to": target} for p, target, _ in m.links if target in mapped]} for m in maps]
 
 
 def default_base(db: Any, meta: dict[str, Any]) -> str:
@@ -1320,9 +1454,10 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         raise ApiError(str(exc), 400, "ValueError") from exc
     links: list[ontologies.Link] = s.cache.get("links") or []
-    state = (base, tuple(links), infer := s.cache.get("infer") is True)
+    splits = s.cache.get("splits") or {}
+    state = (base, tuple(links), infer := s.cache.get("infer") is True, repr(sorted(splits.items())))
     if s.cache.get("ontologyState") == state:
-        return s.cache["ontology"]
+        return _with_edits(s)
     result: dict[str, Any] = {"base": base, "publishable": _virtuoso(s.db)}
     try:
         result["ossie"] = s.cache.get("ossie") or ossie_documents(s.db, s.data)
@@ -1342,6 +1477,13 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
                          "objectProperties": sketch.count("a owl:ObjectProperty"), "derivedFrom": "catalog"}
         maps = _maps_from_catalog(s.db, s.data)
     result["infer"] = infer
+    before = maps
+    for finding, moved in splits.values():
+        if any(m.term == finding.term and set(moved) <= {v[0] for v in m.values} for m in maps):
+            maps, result["owl"]["turtle"] = twothings.split(maps, result["owl"]["turtle"], finding, list(moved))
+            result["owl"]["classes"] += 1
+            result["owl"]["objectProperties"] += 1
+    s.cache["unsplit"] = before
     if links:
         added = list(ONTOLOGIES.values())
         if not infer:
@@ -1353,15 +1495,133 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     else:
         s.cache["rules"] = []
     result["r2rml"] = r2rml_mapping(s.db, s.data, maps, base)
+    result["things"] = things(maps)
     s.cache.update(ontology=result, ontologyState=state, base=base, maps=maps)
     s.cache.pop("plan", None)
-    return result
+    return _with_edits(s)
+
+
+# --- documents edited by hand -----------------------------------------------------------------------------
+
+
+def _generated(result: dict[str, Any], doc: str, form: str = "") -> str:
+    """The document as the demo would write it now; empty if it would not."""
+    if doc == "ontology":
+        return result["owl"]["turtle"]
+    if doc == "r2rml":
+        return result["r2rml"]["queryTurtle" if form == "query" else "turtle"]
+    return result.get("links", {}).get("turtle", "") if doc == "links" else result.get("rules", {}).get(doc, "")
+
+
+def _with_edits(s: Session) -> dict[str, Any]:
+    result, kept = s.cache["ontology"], s.cache.get("edits") or {}
+    notes = {doc: list(e.warnings) for doc, e in kept.items()}
+    if "r2rml" in kept or "ontology" in kept:  # either can fall out with the other, so this is worked out anew
+        base = result["base"]
+        terms = kept["r2rml"].terms if "r2rml" in kept else {f"{base}ontology#{t['term']}" for t in ontologies.targets(_maps(s))}
+        missing = edits.undeclared(_in_use(s, result, "ontology"), terms, base)
+        if missing:
+            notes["r2rml" if "r2rml" in kept else "ontology"].append(
+                f"The mapping uses {', '.join(missing[:6])}{' and others' if len(missing) > 6 else ''}, which the ontology does not describe.")
+    return {**result, "edits": {
+        doc: {"text": e.text, "form": e.form, "warnings": notes[doc], "stale": _generated(result, doc, e.form) != e.of, "name": edits.NAMES[doc]}
+        for doc, e in kept.items()}}
+
+
+def _in_use(s: Session, result: dict[str, Any], doc: str) -> str:
+    edit = (s.cache.get("edits") or {}).get(doc)
+    return edit.text if edit else _generated(result, doc)
+
+
+def _source_columns(s: Session) -> Any:
+    """Asks the source which columns a table, or a query in brackets, has. No rows are read."""
+    def ask(reads: str) -> list[str]:
+        sql = f"SELECT * FROM {reads}{' x' if reads.startswith('(') else ''} WHERE 1 = 0"
+        ok, why = is_read_only(sql, s.db.dialect)
+        if not ok:
+            raise edits.EditError(f"this cannot be read: {why}")
+        try:
+            return [str(c) for c in s.db.execute(sql, timeout_s=KEY_CHECK_S).columns]
+        except StatementTimeout as exc:
+            raise edits.EditError("the source took too long to describe this.") from exc
+        except pyodbc.Error as exc:
+            raise edits.EditError(f"the source refused this: {_pyodbc_message(exc)}") from exc
+
+    return ask
+
+
+def _read_mapping(s: Session, text: str, base: str) -> edits.Mapping:
+    return edits.read_mapping(text, base, dialect=s.db.dialect, read_only=is_read_only, columns=_source_columns(s), virtuoso=_virtuoso(s.db))
+
+
+def api_edit(body: dict[str, Any]) -> dict[str, Any]:
+    """Use a document as edited, if it passes. Cross-references go back into the form they came from."""
+    s = _need_session()
+    result = api_ontology({})
+    doc, text, form = str(body.get("doc")), str(body.get("text") or "").replace("\r\n", "\n"), "query" if body.get("form") == "query" else "table"
+    base, now = result["base"], _generated(result, doc, form)
+    if doc not in edits.NAMES or not now:
+        raise ApiError("There is no such document to edit now.", 400, "EditError")
+    warnings, terms = [], set()
+    try:
+        if doc == "links":
+            s.cache["links"] = ontologies.check(edits.read_links(text, base, now), _maps(s), list(ONTOLOGIES.values()))
+            return api_ontology({})
+        if doc == "macros":
+            edits.check_macros(text, linkeddata.Names(base).library("macros") if _virtuoso(s.db) else base + "library")
+        elif doc == "r2rml":
+            read = _read_mapping(s, text, base)
+            warnings, terms = read.warnings, read.terms
+            if _virtuoso(s.db):
+                _publishing(lambda _s, remote: {"quadMaps": linkeddata.compile_mapping(remote, linkeddata.Names(base), edits.without_double(text))})
+        else:
+            edits.parse(text)
+    except edits.EditError as exc:
+        raise ApiError(str(exc), 400, f"line {exc.line}" if exc.line else "EditError") from exc
+    except (ontologies.OntologyError, linkeddata.LinkedDataError) as exc:
+        raise ApiError(str(exc), 400, type(exc).__name__) from exc
+    kept = s.cache.setdefault("edits", {})
+    kept.pop(doc, None)
+    if text.strip() != now.strip():
+        kept[doc] = edits.Edit(text, now, form if doc == "r2rml" else "", terms, warnings)
+    s.cache.pop("plan", None)
+    return _with_edits(s)
+
+
+def api_edit_settle(body: dict[str, Any]) -> dict[str, Any]:
+    """What to do about an edit: ``keep`` it as it is, take the ``new`` one, or show the ``difference`` or a ``merge`` of the two."""
+    s = _need_session()
+    result, doc = api_ontology({}), str(body.get("doc"))
+    edit = (s.cache.get("edits") or {}).get(doc)
+    if edit is None:
+        raise ApiError("This document is not edited.", 400, "EditError")
+    now, how = _generated(result, doc, edit.form), body.get("how")
+    if how == "difference":
+        return {"difference": edits.difference(now, edit.text)}
+    if how == "merge":
+        text, clashes = edits.merge(edit.of, edit.text, now)
+        return {"text": text, "clashes": clashes}
+    if how == "new":
+        s.cache["edits"].pop(doc)
+    elif how == "keep":
+        edit.of = now
+    s.cache.pop("plan", None)
+    return _with_edits(s)
 
 
 # --- reusing other ontologies -----------------------------------------------------------------------------
 
 # Kept between sources: an ontology does not depend on which database is open.
 ONTOLOGIES: dict[str, ontologies.Ontology] = {}
+PREFIXES = ontologies.Prefixes()
+
+
+def api_prefixes(body: dict[str, Any]) -> dict[str, Any]:
+    """What a prefix, an IRI, or part of either could mean, by prefix.cc."""
+    try:
+        return {"matches": PREFIXES.search(str(body.get("text") or "")[:300])}
+    except ontologies.OntologyError as exc:
+        raise ApiError(str(exc), 400, "OntologyError") from exc
 
 
 def _maps(s: Session) -> list[r2rml.ClassMap]:
@@ -1370,19 +1630,92 @@ def _maps(s: Session) -> list[r2rml.ClassMap]:
     return s.cache["maps"]
 
 
+def _row_facts(s: Session, finding: twothings.Finding, m: r2rml.ClassMap) -> dict[str, Any]:
+    """How many rows have the second thing, whether its name repeats, and one row to show. Kept, as it asks the source."""
+    column = {p: c for p, c, _ in m.values}
+    part, own, q = column[finding.naming], column.get(finding.own_naming), s.db._quote.strip()
+    kept = s.key_checks.setdefault(("facts", m.table, part), {})
+    if kept:
+        return kept
+
+    def quoted(name: str) -> str:
+        return q + name.replace(q, q * 2) + q if q else name
+
+    try:
+        counted = s.db.execute(f"SELECT COUNT(*) AS n, COUNT({quoted(part)}) AS m FROM {m.table}", timeout_s=KEY_CHECK_S)
+        kept.update(rows=int(counted.iloc[0, 0]), have=int(counted.iloc[0, 1]))
+        kept["repeat"] = bool(len(s.db.execute(limited_select(
+            s.db.dialect, f"{m.table} WHERE {quoted(part)} IS NOT NULL GROUP BY {quoted(part)} HAVING COUNT(*) > 1", 1, quoted(part)), timeout_s=KEY_CHECK_S)))
+        shown = [part, *([own] if own else [])]
+        row = s.db.execute(limited_select(s.db.dialect, f"{m.table} WHERE {quoted(part)} IS NOT NULL", 1, ", ".join(map(quoted, shown))), timeout_s=KEY_CHECK_S)
+        if len(row):
+            kept["example"] = {"part": jsonable(row.iloc[0, 0]), "own": jsonable(row.iloc[0, 1]) if own else None}
+    except (pyodbc.Error, StatementTimeout, ValueError):
+        kept.setdefault("rows", None)  # the question stands without them
+    return kept
+
+
+def _seen_twice(s: Session, added: list[ontologies.Ontology]) -> list[twothings.Finding]:
+    """What is found now, and what was split before, so that a split can be undone whatever ontologies are left."""
+    found = {f.term: f for f in twothings.find(s.cache["unsplit"], added)}
+    here = {m.term for m in s.cache["unsplit"]}
+    return list((found | {t: f for t, (f, _) in (s.cache.get("splits") or {}).items() if t in here}).values())
+
+
+def _findings(s: Session, added: list[ontologies.Ontology]) -> list[dict[str, Any]]:
+    out, splits, left = [], s.cache.get("splits") or {}, s.cache.get("left") or set()
+    _maps(s)
+    for finding in _seen_twice(s, added):
+        m = next(m for m in s.cache["unsplit"] if m.term == finding.term)
+        state = "split" if finding.term in splits else "left" if finding.term in left else "open"
+        out.append(twothings.describe(finding, state=state, facts=_row_facts(s, finding, m), chosen=list(splits[finding.term][1]) if state == "split" else list(finding.moved),
+                                      partTerm=twothings.part_term(finding.term, finding.word, set())))
+    return out
+
+
+def api_split(body: dict[str, Any]) -> dict[str, Any]:
+    """Keep the two things of a table apart (``split``, with the properties in ``moved``), as one (``left``), or ask again (``open``)."""
+    s, term, state = _need_session(), str(body.get("term")), body.get("state")
+    _maps(s)
+    finding = next((f for f in _seen_twice(s, list(ONTOLOGIES.values())) if f.term == term), None)
+    if finding is None:
+        raise ApiError(f"{term} is not a table with two things in it.", 400, "SplitError")
+    splits, left = s.cache.setdefault("splits", {}), s.cache.setdefault("left", set())
+    splits.pop(term, None)
+    left.discard(term)
+    if state == "split":
+        allowed = {*finding.moved, *finding.unsure}
+        moved = tuple(dict.fromkeys([finding.naming, *(str(p) for p in body.get("moved") or finding.moved)]))
+        if not set(moved) <= allowed:
+            raise ApiError("Only the columns offered can be moved.", 400, "SplitError")
+        splits[term] = (finding, moved)
+    elif state == "left":
+        left.add(term)
+    # Matches of properties that have moved, or gone back, no longer have anything to say.
+    links, s.cache["links"] = s.cache.get("links") or [], []
+    still = {t["term"] for t in ontologies.targets(api_ontology({}) and s.cache["maps"])}
+    s.cache["links"] = [x for x in links if x.own in still]
+    return api_ontology({})
+
+
 def _reuse_state(s: Session) -> dict[str, Any]:
     maps, added = _maps(s), list(ONTOLOGIES.values())
-    return {"ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
-            "suggested": ontologies.suggest(maps, added), "infer": s.cache.get("infer") is True,
-            "chosen": {x.own: {"iri": x.iri, "relation": x.relation} for x in s.cache.get("links") or []}}
+    suggested, gaps = ontologies.suggest(maps, added)
+    chosen: dict[str, list[dict[str, str]]] = {}
+    for x in s.cache.get("links") or []:
+        chosen.setdefault(x.own, []).append({"iri": x.iri, "relation": x.relation})
+    return {"findings": _findings(s, added), "ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
+            "suggested": suggested, "gaps": gaps, "infer": s.cache.get("infer") is True,
+            "chosen": chosen}
 
 
 def api_reuse(body: dict[str, Any]) -> dict[str, Any]:
-    """What can be reused. With ``add`` or ``remove``, an ontology's IRI, after doing that."""
+    """What can be reused. With ``add``, an ontology's IRI or prefix, or ``remove``, its IRI, after doing that."""
     s = _need_session()
     try:
         if body.get("add"):
-            added = ontologies.load(str(body["add"]))
+            added = ontologies.load(PREFIXES.resolve(str(body["add"])))
+            added.prefix = PREFIXES.of(added.iri)
             ONTOLOGIES[added.iri] = added
     except ontologies.OntologyError as exc:
         raise ApiError(str(exc), 400, "OntologyError") from exc
@@ -1439,20 +1772,44 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
     """The quad maps as Virtuoso would make them, and what publishing them would do. Changes nothing."""
 
     def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        s.cache.pop("plan", None)
+        base = api_ontology({})["base"]
+        if not linkeddata.is_ours(remote, linkeddata.Names(base)):
+            return {**drawn(s, remote), "published": False}
+        there = linkeddata.published_version(remote, linkeddata.Names(base))
+        try:
+            new = drawn(s, remote)
+        except linkeddata.LinkedDataError as exc:  # what is there can still be removed
+            return {"base": base, "published": True, "current": False, "problem": str(exc)}
+        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": []}
+
+    def drawn(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
         result = api_ontology({})
         base = result["base"]
-        if linkeddata.is_ours(remote, linkeddata.Names(base)):
-            s.cache.pop("plan", None)
-            return {"base": base, "published": True}
+        edited = s.cache.get("edits") or {}
+        stale = [e["name"] for e in result["edits"].values() if e["stale"]]
+        if stale:
+            raise linkeddata.LinkedDataError(f"Edited by hand, but the demo would now write it differently: {', '.join(n.lower() for n in stale)}. Choose which version to use first.")
         usable = [m for m in _maps(s) if m.key]
-        if not usable:
-            raise linkeddata.LinkedDataError("No table here has a primary key, so there are no rows that can be named.")
-        mapping = r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
-        plan = linkeddata.prepare(remote, base=base, ontology_ttl=result["owl"]["turtle"] + "\n" + result.get("links", {}).get("turtle", ""),
-                                  mapping_ttl=mapping, classes=[m.term for m in usable], tables=[m.table for m in usable], rules=s.cache["rules"])
+        if "r2rml" in edited:
+            try:
+                read = _read_mapping(s, edited["r2rml"].text, base)
+            except edits.EditError as exc:
+                raise linkeddata.LinkedDataError(str(exc)) from exc
+            classes = [c.removeprefix(base + "ontology#") for c in read.classes if c.startswith(base + "ontology#")]
+            tables, mapping = read.tables, edits.without_double(edited["r2rml"].text)
+            if not classes:
+                raise linkeddata.LinkedDataError("The edited mapping gives its rows no class of this ontology, so there would be nothing to look up.")
+        elif usable:
+            classes, tables, mapping = [m.term for m in usable], list(dict.fromkeys(m.table for m in usable)), r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
+        else:
+            raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
+        plan = linkeddata.prepare(remote, base=base, ontology_ttl=_in_use(s, result, "ontology") + "\n" + result.get("links", {}).get("turtle", ""),
+                                  mapping_ttl=mapping, classes=classes, tables=tables, rules=s.cache["rules"],
+                                  written={k: e.text for k, e in edited.items() if k in ("macros", "spin", "shacl")})
         s.cache["plan"] = plan
-        return {"base": base, "published": False, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
-                "engines": plan.engines, "rules": len(plan.rules), "infer": result["infer"],
+        return {"base": base, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
+                "engines": plan.engines, "rules": len(plan.rules), "edited": [e["name"] for e in result["edits"].values()], "infer": result["infer"],
                 "privateTables": plan.private_tables, "collisions": plan.collisions,
                 "graphs": {"data": plan.names.data, "ontology": plan.names.ontology, "mapping": plan.names.mapping}}
 
@@ -1465,7 +1822,7 @@ def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
         if plan is None or plan.names.base != body.get("base"):
             raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
         s.cache.pop("plan")
-        return linkeddata.publish(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
+        return (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
 
     return _publishing(action)
 
@@ -1481,14 +1838,20 @@ ROUTES = {
     "/api/schemas": api_schemas,
     "/api/objects": api_objects,
     "/api/object": api_object,
+    "/api/join": api_join,
     "/api/procedure": api_procedure,
     "/api/definition": api_definition,
     "/api/connect": api_connect,
+    "/api/select": api_select,
     "/api/tables": api_tables,
     "/api/table": api_table,
     "/api/query": api_query,
     "/api/extract": api_extract,
     "/api/ontology": api_ontology,
+    "/api/edit": api_edit,
+    "/api/edit/settle": api_edit_settle,
+    "/api/prefixes": api_prefixes,
+    "/api/split": api_split,
     "/api/reuse": api_reuse,
     "/api/reuse/apply": api_reuse_apply,
     "/api/views/plan": api_views_plan,

@@ -32,7 +32,9 @@ class ClassMap:
     values: list[tuple[str, str, str]] = field(default_factory=list)  # property, column, xsd datatype
     links: list[tuple[str, str, list[tuple[str, str]]]] = field(default_factory=list)  # property, class, (child, parent) columns
     classes: list[str] = field(default_factory=list)  # classes of other ontologies its rows also belong to
-    also: dict[str, str] = field(default_factory=dict)  # property to the property of another ontology it is also said with
+    also: dict[str, list[str]] = field(default_factory=dict)  # property to those of other ontologies it is also said with
+    is_a: str = ""  # "person" or "organization" once the user has said so
+    present: str = ""  # a column that must have a value for a row to be one of these
 
 
 def base_iri(text: str) -> str:
@@ -90,7 +92,10 @@ def select(entry: ClassMap, maps: list[ClassMap], quote: str, identifier_case: A
     columns += [parent for m in maps for _, target, pairs in m.links if target == entry.term for _, parent in pairs]
     q = quote.strip()
     names = [table_name(q + c.replace(q, q * 2) + q, q, identifier_case) if q else c for c in dict.fromkeys(columns)]
-    return f"SELECT {', '.join(names)}\nFROM {entry.table}"
+    text = f"SELECT {', '.join(names)}\nFROM {entry.table}"
+    if entry.present:
+        text += "\nWHERE " + (table_name(q + entry.present.replace(q, q * 2) + q, q, identifier_case) if q else entry.present) + " IS NOT NULL"
+    return text
 
 
 def _long_text(value: str) -> str:
@@ -108,7 +113,7 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
     mapped = {m.term for m in maps}
 
     def predicate(m: ClassMap, prop: str) -> str:
-        return f"rr:predicate ont:{prop}" + (f", <{m.also[prop]}>" if prop in m.also else "")
+        return ", ".join([f"rr:predicate ont:{prop}", *(f"<{iri}>" for iri in m.also.get(prop, []))])
 
     out = [
         "@prefix rr: <http://www.w3.org/ns/r2rml#> .",
@@ -118,7 +123,7 @@ def turtle(maps: list[ClassMap], base: str, identifier_case: Any = None, *, quer
         "",
     ]
     for m in maps:
-        rows = f"rr:sqlQuery {_long_text(select(m, maps, quote, identifier_case))}" if queries else f"rr:tableName {_text(m.table)}"
+        rows = f"rr:sqlQuery {_long_text(select(m, maps, quote, identifier_case))}" if queries or m.present else f"rr:tableName {_text(m.table)}"
         subject = f"{base}{m.term}/" + "/".join(_reference(column_name(k, identifier_case)) for k in m.key) + "#this"
         parts = [
             f"map:{m.term} a rr:TriplesMap",

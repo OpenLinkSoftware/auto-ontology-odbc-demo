@@ -51,6 +51,18 @@ ODBC_FILEDSN_DIRS="$HOME/dsn" ODBC_ALLOWED_DRIVERS="OpenLink Virtuoso ODBC Drive
 
 ## Interactive demo (iODBC)
 
+The page is one path of five steps: **Connect, Choose, Draft, Cross-reference, Publish** (or Export, for a source other than
+Virtuoso). Each has one main button, and any step can be returned to. **Detail**, at the top right, sets how much is shown:
+
+| Level | Shows |
+|---|---|
+| Guided | One plain question at a time, with real rows and a summary of what the data describes |
+| Detailed | Also the matches and their reasons, SQL, the ingest preview, the documents and inference choices |
+| Technical | Also driver settings, the quad maps, what is and is not stored, and editing (see below) |
+
+The level changes what is shown, never what is done, and is remembered. A card can be opened in full at any level. Whatever
+needs a decision, such as making tables public, is shown at every level.
+
 The app in `demo/` is a stdlib HTTP server bound to `127.0.0.1:8765`, with one static page.
 See Setup above for how to start it.
 
@@ -63,6 +75,17 @@ See Setup above for how to start it.
   its structure, keys, sample rows and, for a view, its text where the engine offers it; a
   procedure shows its parameters. Choosing `%` for the schema on a large database such as
   Oracle can time out.
+- **Choosing tables and views.** Tick them in the list of objects; **Tick all listed** takes everything the Object box
+  matches, such as `Order%`. With none ticked, all are used. The choice covers the ingest preview, both ontologies, the
+  mapping and what is published. **What goes in**, above the preview and the ontology, names the tables that chosen ones refer
+  to but you left out, and can add them.
+- **Looking at what you ticked.** **Object**, **SQL**, or both together, open on the ticked items, with a bar to switch between
+  them. Those that foreign keys link also get one joined query for each linked group. It follows links from a table to those it
+  refers to, never back, so no row is repeated by another table's; a second table that refers to the same one is left on its
+  own. Links are looked up for the first 20 items.
+- **Views, and tables without a primary key.** Under **What goes in**, choose the columns that identify a row. The demo asks
+  the source whether they do: columns whose values repeat are refused, and rows with no value there are left out. A check
+  that takes over 10 seconds is given up, and the page says so. A key seen to be unique today is not guaranteed to stay so.
 - **SQL, Ingest preview.** SQL is read-only (checked with sqlglot and a statement guard).
   The ingest preview and the draft ontology read the catalog and schema chosen, through the
   connector's `extract_tabular_db_data`. On Oracle through OpenLink Multi-Tier that times out
@@ -106,7 +129,7 @@ does not load them anywhere by itself; for Virtuoso it can, when asked (see "RDF
 - **What is mapped.** Every table with a primary key: its class, its columns with their datatypes, and its foreign keys as
   joins. Tables whose key includes a foreign key, such as `Order_Details`, which the Ossie converter cannot take, are added
   to the ontology by the same naming rules.
-- **What is not.** Tables and views without a primary key, since nothing names their rows, and columns the ontology has no
+- **What is not.** Tables and views without a primary key, unless you choose the columns that identify their rows, and columns the ontology has no
   property for (long text and binary types). The page lists both.
 - **Foreign keys of several columns.** ODBC results here do not say which columns belong together. Columns that together
   cover the whole primary key of the table they refer to are joined as one key, others one by one.
@@ -122,10 +145,18 @@ needs [#1254](https://github.com/NVIDIA/auto-ontology/pull/1254) in the connecto
 
 ## Cross-referencing shared ontologies
 
-Below the RDF Ontology, **Cross-reference with shared ontologies** takes an ontology's IRI, such as `http://schema.org/` or
-`http://xmlns.com/foaf/0.1/`. The demo server reads it (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
-classes and properties, and suggests the ones named like your own. Nothing is used until you press **Use these
-cross-references**. **Cross-references**, beside the ontology and the mapping, then shows the result as RDF.
+The **Cross-reference** step takes an ontology's prefix, such as `foaf`, or its IRI,
+such as `http://xmlns.com/foaf/0.1/`. Matches from [prefix.cc](http://prefix.cc/) are shown as you type, by prefix or by part of the
+IRI. The demo fetches that site's list once and searches it locally, so what you type is not sent there; an IRI works without
+it. The demo server reads the ontology (Turtle, RDF/XML, N3 or N-Triples, over http or https), lists its
+classes and properties, and suggests matches, at most one in each ontology for a term. Nothing is used until you press **Use
+these** or go on to the next step. **Cross-references**, among the documents under Draft, then shows the result as RDF.
+
+A shared name is not enough for a suggestion. The demo first works out what a table's rows are, from its name or its columns:
+`last_name`, `first_name` and `birth_date` make a row of `Employees` a `schema:Person`. It then suggests only properties the
+ontology says apply to that class, so `title` becomes `schema:jobTitle` and not `schema:title`, which is for job postings. A
+short list covers names that mislead without the ontology saying so, such as `foaf:title` (Mr, Mrs, Dr). Where a term of like
+name does not suit, the reason is given.
 
 | Your term... | Class | Property | Used for inference |
 |---|---|---|---|
@@ -137,6 +168,22 @@ cross-references**. **Cross-references**, beside the ontology and the mapping, t
 The demo checks that an ontology you added declares the term, and that it is of the right kind. Whether it *means* the same is
 for you to judge; a shared name is only a hint.
 
+### Tables that describe two things
+
+Each row of `Customers` is a company and a person to contact there, and one class cannot be both. With an ontology added that has
+classes for people and organizations, such as FOAF or Schema.org, the step points such tables out and shows a real row. It goes by
+column names (`ContactName` beside `CompanyName`), as the data cannot show it. Nothing changes unless you choose **Keep them as two**. Without an
+answer, **Next** stops once to ask, for all such tables together, as their contacts would otherwise go unmatched. If split:
+
+- The contact's columns move to a class of its own, `:CustomersContact`, linked by `:Customers_contact`. At the Detailed level you can
+  move others with them, such as `Phone`; otherwise they stay with the company.
+- A contact is named from the row's own key, `CustomersContact/ALFKI#this`. Two rows with the same contact name are kept as two
+  people. Rows without one get none.
+- Whether the contact works for the company (`schema:employee`) is asked, not assumed.
+
+It works the other way too, for people whose rows name their company. It appears in the RDF ontology, mapping, rules and RDF Views; the
+Ossie documents keep one term for a table.
+
 Rows can then be found by the shared terms in one of two ways:
 
 - **Write both terms in the R2RML mapping.** `:Orders` rows are also `schema:Order` rows. Standard R2RML, for any source and
@@ -144,6 +191,24 @@ Rows can then be found by the shared terms in one of two ways:
 - **Keep the mapping to your own terms, and infer the shared ones.** **Inference rules** shows the rules made from the
   cross-references, as Virtuoso macros, SPIN or SHACL. They follow inverses and the shared ontology's hierarchy, so an Order is
   found as a `schema:Thing` too.
+
+## Editing by hand
+
+At the Technical level, under **The documents**, the ontology, the R2RML mapping, the cross-references and the inference rules can
+be edited, or replaced with a file. An edit is checked first, and an error names its line and leaves your text in place:
+
+- **Mapping.** Every table, query and column must exist in the source, each `rr:sqlQuery` must be a single `SELECT`, and Virtuoso is
+  asked to compile it without creating anything. A query must name tables in full (`Demo.demo.Orders`) on Virtuoso. The tables that
+  publishing would expose are read from the edited mapping itself, so the warning about public data stays right; a query whose
+  tables cannot be told is refused.
+- **Cross-references** go back into the matches of the Cross-reference step. Comments are not kept.
+- **Macro rules** may hold only macro definitions. SPIN and SHACL are checked for valid Turtle, and compiled when you publish.
+- **Ontology.** Terms the mapping uses but the ontology does not describe are pointed out.
+
+An edit is never overwritten. If you then choose other tables or another base IRI, and the demo would write the document
+differently, it says so at every level and waits for you to keep yours, take the new one or merge the two. Edits last until you
+connect again; download what you want to keep. The Ossie documents and the quad maps cannot be edited: Virtuoso makes the quad maps
+from the mapping.
 
 ## RDF Views in Virtuoso
 
@@ -157,7 +222,10 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 3. **Check.** One row and one ontology term are fetched over HTTP: a program must get RDF that describes them, and a browser
    a `303` to a page about them. If inference rules were made, up to three questions in shared terms are asked too, with and
    without the rules, and compared with the same questions in your own terms.
-4. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
+4. **Replace.** If an earlier version is published at the same base IRI, the page says whether it is up to date, and offers
+   **Replace with this version**. The new quad maps are first created under another name and dropped again; only if Virtuoso takes them
+   is the old version removed and the new one published. In between, for some seconds, the IRIs do not answer.
+5. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
 
 - **It can make data public.** The tables must be readable by the SPARQL account, so anyone who can reach the server's
   `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.
@@ -202,7 +270,7 @@ use the shared term itself, in other graphs, are not found.
 
 **Tested** on Virtuoso 08.03.3335 with its `Demo` database, using Schema.org and FOAF terms: all 14 tables gave one entity
 per row, queries that use only the shared terms returned live rows, by the mapping and by each kind of rule within the limits above, and publishing, removing and publishing again left other
-RDF Views and permissions as they were. Tables without a primary key are left out, as they are in the mapping.
+RDF Views and permissions as they were. Two of its views, by columns chosen for each, also gave one entity per row.
 
 ## License
 

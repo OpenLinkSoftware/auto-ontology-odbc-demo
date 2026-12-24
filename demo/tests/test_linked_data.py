@@ -79,9 +79,96 @@ def test_a_redirect_cannot_leave_the_web() -> None:
         ontologies._HttpOnly().redirect_request(None, None, 302, "", {}, "ftp://voc.example/x")
 
 
+LISTED = b'{"foaf": "http://xmlns.com/foaf/0.1/", "schema": "http://schema.org/", "sdo": "http://schema.org/", "org": "http://www.w3.org/ns/org#", "bad": "javascript:x", "worse": "http://x/ y"}'
+
+
+def prefixes(listed: bytes = LISTED) -> tuple[ontologies.Prefixes, list[str]]:
+    asked: list[str] = []
+    return ontologies.Prefixes(lambda url: asked.append(url) or (listed, "application/json", url)), asked
+
+
+@pytest.mark.parametrize(("text", "iri"), [("foaf", "http://xmlns.com/foaf/0.1/"), (" FOAF: ", "http://xmlns.com/foaf/0.1/"), ("schema:Order", "http://schema.org/")])
+def test_a_prefix_stands_for_its_iri(text: str, iri: str) -> None:
+    known, asked = prefixes()
+    assert known.resolve(text) == known.resolve(text) == iri
+    assert asked == [ontologies.Prefixes.SOURCE]  # once, and without what was typed
+
+
+def test_an_iri_needs_no_prefix_list() -> None:
+    known, asked = prefixes()
+    assert known.resolve("http://voc.example/ns#") == "http://voc.example/ns#" and known.of("http://schema.org/") == "" and asked == []
+
+
+def test_an_unknown_prefix_is_refused_with_what_is_near_it() -> None:
+    with pytest.raises(ontologies.OntologyError, match="no prefix called foef. Near it: foaf"):
+        prefixes()[0].resolve("foef")
+
+
+def test_prefixes_are_found_by_name_and_by_iri() -> None:
+    known, _ = prefixes()
+    assert [m["prefix"] for m in known.search("o")][0] == "org"
+    assert [m["prefix"] for m in known.search("schema.org")] == ["schema", "sdo"]
+    assert [m["prefix"] for m in known.search("http://xmlns.com/foaf/0.1/Person")] == ["foaf"]
+    assert known.of("http://schema.org") == "schema" and known.search("bad") == [] == known.search(" ")
+
+
+def test_an_unreachable_list_is_reported_and_not_asked_for_again_at_once() -> None:
+    known, asked = prefixes(b"<html>")
+    for _ in range(2):
+        with pytest.raises(ontologies.OntologyError, match="Give the ontology's IRI instead"):
+            known.resolve("foaf")
+    assert len(asked) == 1
+
+
 def test_suggestions_match_names_and_kinds(maps, voc) -> None:
-    assert ontologies.suggest(maps, [voc]) == {
-        "Orders": V + "Order", "Orders_order_date": V + "orderDate", "Orders_customers": V + "customer", "Customers_notes": V + "note"}
+    suggested, gaps = ontologies.suggest(maps, [voc])
+    assert {own: [s["iri"] for s in several] for own, several in suggested.items()} == {
+        "Orders": [V + "Order"], "Orders_order_date": [V + "orderDate"], "Orders_customers": [V + "customer"], "Customers_notes": [V + "note"]}
+    assert gaps == {}
+
+
+PEOPLE = """@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix s: <http://schema.org/> .
+s:Thing a rdfs:Class . s:Person a rdfs:Class ; rdfs:subClassOf s:Thing . s:Organization a rdfs:Class ; rdfs:subClassOf s:Thing . s:JobPosting a rdfs:Class .
+s:title a rdf:Property ; s:domainIncludes s:JobPosting . s:jobTitle a rdf:Property ; s:domainIncludes s:Person . s:name a rdf:Property ; s:domainIncludes s:Thing .
+s:familyName a rdf:Property ; s:domainIncludes s:Person . s:birthDate a rdf:Property ; s:domainIncludes s:Person .
+s:telephone a rdf:Property ; s:domainIncludes s:Person, s:Organization . s:employee a rdf:Property ; s:domainIncludes s:Organization ."""
+
+
+def table(term: str, *columns: str, links: tuple[str, ...] = ()) -> r2rml.ClassMap:
+    return r2rml.ClassMap(term, term, ["ID"], [(f"{term}_{c}", c, "xsd:string") for c in columns], [(f"{term}_{to.lower()}", to, [("X", "ID")]) for to in links])
+
+
+def local(suggested: dict) -> dict[str, str]:
+    return {own: ontologies.local_name(several[0]["iri"]) for own, several in suggested.items()}
+
+
+def test_what_the_rows_are_decides_which_properties_suit_them() -> None:
+    people = ontologies.load("http://schema.org/terms", reader(PEOPLE))
+    maps = [table("Employees", "last_name", "birth_date", "title", "home_phone"), table("Shippers", "company_name", "phone", links=("Employees",)), table("Orders", "title", links=("Employees",))]
+    suggested, gaps = ontologies.suggest(maps, [people])
+    assert local(suggested) == {"Employees": "Person", "Employees_last_name": "familyName", "Employees_birth_date": "birthDate", "Employees_title": "jobTitle", "Employees_home_phone": "telephone",
+                                "Shippers": "Organization", "Shippers_company_name": "name", "Shippers_phone": "telephone", "Shippers_employees": "employee"}
+    assert suggested["Employees"][0]["why"].startswith("it has last name, birth date")
+    assert "title is for JobPosting" in gaps["Orders_title"][0] and "employee is for Organization" in gaps["Orders_employees"][0]
+
+
+def test_each_ontology_may_have_its_own_match_and_a_misleading_name_is_explained() -> None:
+    foaf = ontologies.load("http://xmlns.com/foaf/0.1/", reader("""@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix f: <http://xmlns.com/foaf/0.1/> . f:Person a rdfs:Class . f:title a rdf:Property . f:lastName a rdf:Property ; rdfs:domain f:Person . f:name a rdf:Property ."""))
+    people = ontologies.load("http://schema.org/terms", reader(PEOPLE))
+    suggested, gaps = ontologies.suggest([table("Employees", "last_name", "birth_date", "title", "title_of_courtesy")], [people, foaf])
+    assert [s["iri"] for s in suggested["Employees_last_name"]] == ["http://schema.org/familyName", "http://xmlns.com/foaf/0.1/lastName"]
+    assert "means Mr, Mrs or Dr" in gaps["Employees_title"][0] and suggested["Employees_title_of_courtesy"] == [{"iri": "http://xmlns.com/foaf/0.1/title", "why": "same meaning"}]
+
+
+def test_a_row_can_be_said_with_terms_of_several_ontologies(maps, voc) -> None:
+    choices = {"Orders": [{"iri": V + "Order"}, {"iri": V + "Request"}, {"iri": V + "Order"}], "Customers_notes": [{"iri": V + "note"}]}
+    links = ontologies.check(choices, maps, [voc])
+    assert len(links) == 3  # the same one twice is one
+    ontologies.map_shared(links, maps)
+    mapping = Graph().parse(data=r2rml.turtle(maps, BASE))
+    assert {URIRef(V + "Order"), URIRef(V + "Request")} < set(mapping.objects(None, RR["class"]))
 
 
 @pytest.mark.parametrize(("own", "iri", "said"), [
@@ -89,18 +176,18 @@ def test_suggestions_match_names_and_kinds(maps, voc) -> None:
     ("Orders", "http://elsewhere.example/X", "No ontology added"), ("Nothing", V + "Order", "no term called"), ("Orders", V + 'Order> . <x', "No ontology added")])
 def test_a_choice_that_cannot_work_is_refused(maps, voc, own: str, iri: str, said: str) -> None:
     with pytest.raises(ontologies.OntologyError, match=said):
-        ontologies.check({own: {"iri": iri}}, maps, [voc])
+        ontologies.check({own: [{"iri": iri}]}, maps, [voc])
 
 
 @pytest.mark.parametrize(("own", "iri", "relation"), [("Orders", "Order", "inverse"), ("Orders_order_date", "orderDate", "inverse"), ("Orders", "Order", "wrong")])
 def test_only_a_link_has_an_inverse(maps, voc, own: str, iri: str, relation: str) -> None:
     with pytest.raises(ontologies.OntologyError, match="cannot be related"):
-        ontologies.check({own: {"iri": V + iri, "relation": relation}}, maps, [voc])
+        ontologies.check({own: [{"iri": V + iri, "relation": relation}]}, maps, [voc])
 
 
 def chosen(maps, voc, **others: tuple[str, str]) -> list[ontologies.Link]:
-    choices = {own: {"iri": iri} for own, iri in ontologies.suggest(maps, [voc]).items()}
-    return ontologies.check(choices | {own: {"iri": iri, "relation": relation} for own, (iri, relation) in others.items()}, maps, [voc])
+    choices = ontologies.suggest(maps, [voc])[0]
+    return ontologies.check(choices | {own: [{"iri": iri, "relation": relation}] for own, (iri, relation) in others.items()}, maps, [voc])
 
 
 def test_reused_terms_are_in_the_ontology_and_the_mapping_beside_the_own_ones(maps, voc) -> None:
@@ -147,13 +234,13 @@ def test_rules_follow_the_hierarchy_and_gather_every_source(derived) -> None:
 
 def test_a_hierarchy_that_goes_in_circles_ends(maps) -> None:
     round_ = ontologies.load("http://voc.example/ns", reader(VOC + " v:Thing rdfs:subClassOf v:Order ."))
-    links = ontologies.check({"Orders": {"iri": V + "Order"}}, maps, [round_])
+    links = ontologies.check({"Orders": [{"iri": V + "Order"}]}, maps, [round_])
     assert len(rules.derive(links, maps, [round_], BASE)) == 3
 
 
 def test_a_table_without_a_key_has_no_rows_to_find(maps, voc) -> None:
     maps[1].key = []
-    links = ontologies.check({"Customers": {"iri": V + "Order"}, "Customers_notes": {"iri": V + "note"}}, maps, [voc])
+    links = ontologies.check({"Customers": [{"iri": V + "Order"}], "Customers_notes": [{"iri": V + "note"}]}, maps, [voc])
     assert rules.derive(links, maps, [voc], BASE) == []
 
 
@@ -195,6 +282,7 @@ class Remote:
         self.quad_map, self.fails, self.folder_taken, self.private, self.ran = False, fails, folder_taken, private, []
         self.db = self
         self.lacks: set[str] = set()
+        self.trial, self.trial_free = False, False
         self.libraries: set[str] = set()
 
     def _maybe_fail(self, what: str) -> None:
@@ -204,6 +292,9 @@ class Remote:
 
     def execute(self, sql: str, *_: object):
         self._maybe_fail(sql)
+        if "r2rml#version>" in sql:
+            found = re.search(r'version> "(\w+)"', self.graphs.get(BASE + "r2rml#", ""))
+            return server.pd.DataFrame([[found[1]]] if found else [])
         if "granted" in sql:
             return server.pd.DataFrame([["Shop.app.Orders"]] if "granted" in self.graphs.get(BASE + "r2rml#", "") else [])
         if "RULE_SET" in sql or "SHACL_RULES" in sql:
@@ -229,7 +320,7 @@ class Remote:
         if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl)>", sql):
             return int(f"r2rml#{noted[1]}>" in self.graphs.get(BASE + "r2rml#", ""))
         if "UserMaps" in sql:
-            return int(self.quad_map)
+            return int(self.trial if linkeddata.quad_map_iri(linkeddata.Names(BASE[:-1] + "-trial/")) in sql else self.quad_map)
         if linkeddata.MARK in sql:
             return int(linkeddata.MARKED_BY in self.graphs.get(BASE + "r2rml#", ""))
         if "HTTP_PATH" in sql:
@@ -246,6 +337,10 @@ class Remote:
         name = re.search(r"(?i)library <([^>]+)>", sparql)
         if name:
             (self.libraries.discard if sparql.startswith("DROP") else self.libraries.add)(name[1])
+        elif self.trial_free and not self.trial and not sparql.startswith("DROP"):
+            self.trial = True
+        elif self.trial and sparql.startswith("DROP"):
+            self.trial = self.trial_free = False
         else:
             self.quad_map = not sparql.startswith("DROP")
 
@@ -342,6 +437,41 @@ def test_no_library_is_dropped_that_was_not_made() -> None:
     linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
     linkeddata.remove(remote, BASE)
     assert not [r for r in remote.ran if "SPIN LIBRARY" in r]
+
+
+def test_a_new_version_replaces_the_old_one_once_it_has_been_tried() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    newer = plan(remote)
+    newer.ontology_ttl = "ontology, improved"
+    names = newer.names
+    assert linkeddata.published_version(remote, names) == plan(remote).fingerprint != newer.fingerprint
+    remote.trial_free = True
+    result = linkeddata.replace(remote, newer, open_tables=True, get=answers)
+    assert result["published"] and result["steps"][0]["name"] == "Try the new version out" and all(s["status"] == "done" for s in result["steps"])
+    assert remote.graphs[BASE + "ontology#"] == "ontology, improved" and linkeddata.published_version(remote, names) == newer.fingerprint
+    assert not [g for g in remote.graphs if "-trial" in g]
+    assert remote.ran.count("GRANT SELECT ON Shop.app.Orders TO SPARQL_SELECT") == 2  # taken back with the old one, given again for the new
+
+
+def test_a_version_virtuoso_refuses_leaves_the_old_one_alone() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    newer, before = plan(remote), dict(remote.graphs)
+    remote.trial_free, remote.fails = True, "create quad maps"
+    result = linkeddata.replace(remote, newer, open_tables=True, get=answers)
+    assert not result["published"] and result["kept"] and [s["status"] for s in result["steps"]] == ["failed"]
+    assert remote.graphs == before and remote.quad_map
+
+
+def test_only_this_demos_own_can_be_replaced_and_new_public_tables_need_consent() -> None:
+    remote = Remote()
+    with pytest.raises(linkeddata.LinkedDataError, match="Nothing made by this demo"):
+        linkeddata.replace(remote, plan(remote), open_tables=True)
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    with pytest.raises(linkeddata.LinkedDataError, match="cannot read these tables"):
+        linkeddata.replace(remote, plan(remote), open_tables=False)
+    assert remote.quad_map
 
 
 def test_making_tables_public_needs_consent() -> None:

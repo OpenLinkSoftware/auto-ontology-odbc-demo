@@ -406,10 +406,16 @@ def test_a_table_the_converter_cannot_take_is_in_both_documents(shop) -> None:
     assert "http://example.com/app/OrderDetails/{OrderID}/{LineNo}#this" in {str(t) for t in mapping.objects(None, RR.template)}
 
 
+def test_the_ontology_is_told_in_a_few_words(shop) -> None:
+    said = {t["term"]: t for t in server.api_ontology({})["things"]}
+    assert said["Orders"]["links"] == [{"name": "customers", "to": "Customers"}] and "order_date" in said["Orders"]["values"]
+    assert said["OrderDetails"]["named"] and not said["OrderTotals"]["named"]
+
+
 def test_shared_terms_are_in_the_mapping_or_left_to_the_rules(shop, monkeypatch: pytest.MonkeyPatch) -> None:
     text = b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <http://voc.example/ns#Order> a owl:Class ."
     monkeypatch.setattr(server, "ONTOLOGIES", {"v": server.ontologies.load("http://voc.example/ns", lambda url: (text, "text/turtle", url))})
-    order = {"Orders": {"iri": "http://voc.example/ns#Order", "relation": "kind"}}
+    order = {"Orders": [{"iri": "http://voc.example/ns#Order", "relation": "kind"}]}
     for infer in (False, True):
         result = server.api_reuse_apply({"choices": order, "infer": infer})
         assert ("voc.example" in result["r2rml"]["turtle"]) is not infer
