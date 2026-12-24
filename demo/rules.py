@@ -135,5 +135,5 @@ def trials(rules: list[Rule], engine: str, data: str) -> list[Trial]:
                 sources = tuple(s for s in sources if not s.inverse)[:1]
                 head = f"?s a <{sources[0].of}> . {head}"
             own = " UNION ".join(f"{{ {pattern(s, kind)} }}" for s in sources)
-            out.append(Trial(f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {head} }}", f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {own} }}"))
+            out.append(Trial(f"SELECT DISTINCT ?s\nFROM <{data}>\nWHERE {{ {head} }}", f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {own} }}"))
     return out

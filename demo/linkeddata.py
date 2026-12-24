@@ -164,6 +164,18 @@ ENGINES = {"macros": "DB.DBA.SPARQL_SPIN_GRAPH_TO_DEFSPIN", "spin": "DB.DBA.SPAR
            "shacl": "DB.DBA.SHACL_RULES_COMPILE_GRAPH", "builtin": "DB.DBA.RDFS_RULE_SET"}
 
 
+def unsupported(remote: Remote, engines: list[str]) -> dict[str, str]:
+    """The kinds of rules this server cannot make, each with the reason."""
+    out = {}
+    for engine, procedure in ENGINES.items():
+        if engine in engines:
+            continue
+        out[engine] = f"This Virtuoso server does not have {procedure}."
+        if engine == "shacl" and has(remote, "DB.DBA.SHACL_RULES_INSTALL"):
+            out[engine] = f"This Virtuoso server has newer SHACL procedures, such as DB.DBA.SHACL_RULES_INSTALL, but not {procedure}, the one this demo uses."
+    return out
+
+
 def home(remote: Remote) -> str:
     """The address this server gives itself, for the base IRI to start from."""
     host = str(remote.scalar("SELECT cfg_item_value(virtuoso_ini_path(), 'URIQA', 'DefaultHost')") or "").strip().rstrip("/")
@@ -340,7 +352,7 @@ def _make_rules(remote: Remote, plan: Plan, engine: str) -> str:
 def try_rules(remote: Remote, plan: Plan, engine: str) -> list[dict[str, Any]]:
     """Ask in shared terms, with the rules and without, and compare with the same question in the demo's own terms."""
     names = plan.names
-    define = f"define input:inference '{names.rule_set}'" if engine == "builtin" else f"define input:macro-lib <{names.library(engine)}>"
+    define = f"DEFINE input:inference '{names.rule_set}'" if engine == "builtin" else f"DEFINE input:macro-lib <{names.library(engine)}>"
 
     def found(query: str) -> set[str]:
         frame = remote.db.execute("SPARQL " + query)
@@ -348,7 +360,7 @@ def try_rules(remote: Remote, plan: Plan, engine: str) -> list[dict[str, Any]]:
 
     server, out = "{0.scheme}://{0.netloc}".format(urlsplit(names.base)), []
     for trial in inference.trials(plan.rules, engine, names.data):
-        query = f"{define}\n{trial.shared}"
+        query = f"{define}\n\n{trial.shared}"
         with_rules, own = found(query), found(trial.own)
         out.append({"query": query, "found": len(with_rules), "expected": len(own), "without": len(found(trial.shared)),
                     "ok": with_rules == own, "url": f"{server}/sparql/?query={quote(query, safe='')}"})
@@ -421,6 +433,19 @@ def publish(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
     return {"published": True, "steps": list(steps), "entities": entities, "checks": checks, "trials": tried}
 
 
+def in_place(remote: Remote, names: Names, entities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The views published under this base IRI, read from the server and not from what the page now has."""
+    views = remote.text(f"DB.DBA.R2RML_MAKE_QM_FROM_G('{names.mapping}', '{names.data}')")
+    if _noted(remote, names, "terms"):  # since then they share their graph with the ontology
+        views = shared_graph(views)
+    if entities is None:
+        frame = remote.db.execute(f"SPARQL DEFINE input:storage \"\" SELECT DISTINCT ?c FROM <{names.mapping}> WHERE {{ ?m <http://www.w3.org/ns/r2rml#class> ?c }}")
+        found = [str(c).rstrip("\x00") for c in frame.iloc[:, 0]] if len(frame) else []
+        entities = _samples(remote, names, sorted(c.removeprefix(names.ontology) for c in found if c.startswith(names.ontology)))
+    return {"base": names.base, "quadMap": quad_map_iri(names), "quadMaps": views, "entities": entities,
+            "graphs": {"rows": names.data, "ontology": names.ontology, "mapping": names.mapping}}
+
+
 def try_out(remote: Remote, plan: Plan) -> str:
     """Create the plan's quad maps under another name and drop them, to learn whether Virtuoso takes them."""
     base = plan.names.base
@@ -461,9 +486,14 @@ def replace(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
 
 
 def samples(remote: Remote, plan: Plan) -> list[dict[str, Any]]:
+    return _samples(remote, plan.names, plan.classes)
+
+
+def _samples(remote: Remote, names: Names, classes: list[str]) -> list[dict[str, Any]]:
+    """One row of each class."""
     out = []
-    for term in plan.classes:
-        frame = remote.db.execute(f"SPARQL SELECT ?s FROM <{plan.names.data}> WHERE {{ ?s a <{plan.names.ontology}{term}> }} LIMIT 1")
+    for term in classes:
+        frame = remote.db.execute(f"SPARQL SELECT ?s FROM <{names.data}> WHERE {{ ?s a <{names.ontology}{term}> }} LIMIT 1")
         out.append({"term": term, "iri": str(frame.iloc[0, 0]).rstrip("\x00") if len(frame) else None})
     return out
 

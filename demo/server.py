@@ -1783,12 +1783,12 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
         base = api_ontology({})["base"]
         if not linkeddata.is_ours(remote, linkeddata.Names(base)):
             return {**drawn(s, remote), "published": False}
-        there = linkeddata.published_version(remote, linkeddata.Names(base))
+        there, in_place = linkeddata.published_version(remote, linkeddata.Names(base)), linkeddata.in_place(remote, linkeddata.Names(base))
         try:
             new = drawn(s, remote)
         except linkeddata.LinkedDataError as exc:  # what is there can still be removed
-            return {"base": base, "published": True, "current": False, "problem": str(exc)}
-        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": []}
+            return {"base": base, "published": True, "current": False, "problem": str(exc), "inPlace": in_place}
+        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": [], "inPlace": in_place}
 
     def drawn(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
         result = api_ontology({})
@@ -1816,7 +1816,7 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
                                   written={k: e.text for k, e in edited.items() if k in ("macros", "spin", "shacl")})
         s.cache["plan"] = plan
         return {"base": base, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
-                "engines": plan.engines, "rules": len(plan.rules), "edited": [e["name"] for e in result["edits"].values()], "infer": result["infer"],
+                "engines": plan.engines, "unsupported": linkeddata.unsupported(remote, plan.engines) if plan.rules else {}, "rules": len(plan.rules), "edited": [e["name"] for e in result["edits"].values()], "infer": result["infer"],
                 "privateTables": plan.private_tables, "collisions": plan.collisions,
                 "graphs": {"data": plan.names.data, "ontology": plan.names.ontology, "mapping": plan.names.mapping}}
 
@@ -1829,7 +1829,10 @@ def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
         if plan is None or plan.names.base != body.get("base"):
             raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
         s.cache.pop("plan")
-        return (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
+        done = (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
+        if done["published"]:
+            done["inPlace"] = linkeddata.in_place(remote, plan.names, done["entities"])
+        return done
 
     return _publishing(action)
 

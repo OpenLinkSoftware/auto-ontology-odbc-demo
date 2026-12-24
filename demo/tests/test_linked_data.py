@@ -425,6 +425,10 @@ def test_only_what_the_server_has_is_offered(derived) -> None:
     remote.lacks = {"SHACL"}
     ready = plan(remote, rules=derived)
     assert ready.engines == ["macros", "spin", "builtin"] and plan(remote).engines == []
+    assert linkeddata.unsupported(remote, ready.engines) == {"shacl": "This Virtuoso server does not have DB.DBA.SHACL_RULES_COMPILE_GRAPH."}
+    remote.lacks = {"SHACL_RULES_COMPILE_GRAPH"}  # a build with the newer procedures only
+    assert "newer SHACL procedures" in linkeddata.unsupported(remote, ready.engines)["shacl"]
+    remote.lacks = {"SHACL"}
     with pytest.raises(linkeddata.LinkedDataError, match="cannot make rules of that kind"):
         linkeddata.publish(remote, ready, open_tables=True, engine="shacl")
     remote.lacks = {"R2RML_DEREF_RULES"}
@@ -452,6 +456,15 @@ def test_a_new_version_replaces_the_old_one_once_it_has_been_tried() -> None:
     assert remote.graphs[BASE + "ontology#"] == "ontology, improved" and linkeddata.published_version(remote, names) == newer.fingerprint
     assert not [g for g in remote.graphs if "-trial" in g]
     assert remote.ran.count("GRANT SELECT ON Shop.app.Orders TO SPARQL_SELECT") == 2  # taken back with the old one, given again for the new
+
+
+def test_what_is_published_can_be_shown_as_it_is_on_the_server() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    names = linkeddata.Names(BASE)
+    seen = linkeddata.in_place(remote, names, [{"term": "Orders", "iri": BASE + "Orders/1#this"}])
+    assert seen["quadMaps"] == "create quad maps" and seen["quadMap"] == linkeddata.quad_map_iri(names)
+    assert seen["graphs"] == {"rows": BASE + "data#", "ontology": BASE + "ontology#", "mapping": BASE + "r2rml#"} and seen["entities"][0]["term"] == "Orders"
 
 
 def test_a_version_virtuoso_refuses_leaves_the_old_one_alone() -> None:

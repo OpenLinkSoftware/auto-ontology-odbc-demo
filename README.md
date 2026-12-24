@@ -235,7 +235,9 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 4. **Replace.** If an earlier version is published at the same base IRI, the page says whether it is up to date, and offers
    **Replace with this version**. The new quad maps are first created under another name and dropped again; only if Virtuoso takes them
    is the old version removed and the new one published. In between, for some seconds, the IRIs do not answer.
-5. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
+5. **Look closer.** **Show the technical details** opens a panel with the published views as they are on the server, what was done, and
+   how the IRIs answered; the same link closes it. It starts closed at the Guided level and open at the others.
+6. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
 
 - **The terms are described beside the rows.** The ontology goes into its own graph and into the graph of the views, because a page
   about a row links to its class in that same graph. For this the quad maps are made without Virtuoso's `option (exclusive)`, which
@@ -251,7 +253,7 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 
 ### Inference rules
 
-With cross-references in use, the review offers the kinds of rules this server has. They are applied as a query runs; no
+With cross-references in use, the review offers the kinds of rules this server has, and lists the others greyed out with the reason. They are applied as a query runs; no
 triples are added. What each can do over RDF Views, on 08.03.3335:
 
 | Kind | Made with | Over RDF Views |
