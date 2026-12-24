@@ -24,12 +24,13 @@
     --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6573; --line: #d8dde4;
     --accent: #2f6fed; --accent-ink: #ffffff; --ok: #177346; --warn: #a15c00; --bad: #b3261e;
     --chip: #eef1f5; --code: #f1f3f6; --focus: #2f6fed;
+    --org: #0b5e4c; --org-bg: #dcf3ec; --per: #55339e; --per-bg: #ece5fb;
   }
   :root[data-theme=dark] {
     color-scheme: dark;
     --bg: #14171b; --panel: #1c2026; --ink: #e8ebef; --muted: #9aa4b2; --line: #313842;
     --accent: #6b9bff; --accent-ink: #0d1117; --ok: #4cc38a; --warn: #e5a53d; --bad: #ff8a80;
-    --chip: #272d35; --code: #14171b; --focus: #8ab0ff;
+    --chip: #272d35; --code: #14171b; --focus: #8ab0ff; --org: #7fd6c2; --org-bg: #17372f; --per: #cdb8ff; --per-bg: #322a4d;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
@@ -57,6 +58,9 @@
   fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 14px 0 0; padding: 6px 12px 10px; } legend { font-size: 12.5px; font-weight: 600; padding: 0 4px; }
   fieldset label.inline { margin-top: 6px; } fieldset .hint { margin-left: 22px; } .trial pre { margin: 6px 0 12px; max-height: none; }
   .reuse { display: grid; grid-template-columns: minmax(110px, 180px) 1fr; gap: 10px; align-items: start; padding: 4px 0; }
+  .finding { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; background: var(--bg); } #askNext { position: sticky; bottom: 58px; background: var(--panel); border-color: var(--accent); z-index: 4; } .finding.small { padding: 8px 14px; } .finding .ask { font-size: 15px; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 10px 0 4px; } .pair > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; } .pair > div > div { margin-top: 6px; overflow-wrap: anywhere; }
+  .tag { display: inline-block; padding: 1px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; } .tag.organization { background: var(--org-bg); color: var(--org); } .tag.person { background: var(--per-bg); color: var(--per); }
   .own { padding-top: 8px; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
   .entry { display: grid; grid-template-columns: 150px 1fr auto; gap: 10px; align-items: start; padding: 2px 0; }
   @media (max-width: 700px) { .reuse, .entry { grid-template-columns: 1fr; gap: 4px; } }
@@ -417,6 +421,7 @@
         <div id="prefixMatches" role="group" aria-label="Matching prefixes" aria-live="polite"></div>
         <div id="reuseStatus" role="status" aria-live="polite"></div>
         <div id="reuseList"></div>
+        <div id="findings" aria-live="polite"></div>
         <div id="reuseTerms"></div>
         <fieldset id="reuseHow" class="lv-d" hidden>
           <legend>How should rows be found by the shared terms?</legend>
@@ -447,6 +452,7 @@
         <div class="row" id="files"></div>
       </div>
     </div>
+    <div id="askNext" class="finding" role="group" aria-labelledby="askNextTitle" hidden></div>
     <div id="stepNav" hidden></div>
   </section>
 </main>
@@ -950,8 +956,52 @@ async function reuse(body, note) {
   try { S.reuse = await api("/api/reuse", body); fill($("reuseStatus")); showReuse(!!(body.add || body.remove), body); return true; }
   catch (e) { failed($("reuseStatus"), e); return false; }
 }
+// ---- one table, two things ---------------------------------------------------------------
+const KINDS = { person: ["person", "people"], organization: ["company", "companies"] };
+async function splitTable(f, state, moved) { return splitTables([[f, moved]], state); }
+async function splitTables(several, state) {
+  working($("reuseStatus"), "Updating the ontology and the mapping…");
+  try {
+    for (const [f, moved] of several) S.onto = await api("/api/split", { term: f.term, state, moved });
+    S.published = false;
+    S.reuse = await api("/api/reuse", {}); fill($("reuseStatus")); showReuse(true); drawThings(); drawFiles(); showRdfDoc(); resetViews(); drawPath(); return true;
+  } catch (e) { failed($("reuseStatus"), e); return false; }
+}
+// Going on without an answer would leave the second thing unmatched, so Next asks once, for all such tables together.
+const unanswered = () => S.step === "xref" && S.reuse ? (S.reuse.findings || []).filter((f) => f.state === "open") : [];
+function askFirst(goOn) {
+  const open = unanswered(); if (!open.length) return false;
+  const names = open.map((f) => words(f.term)), listed = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0], parts = [...new Set(open.map((f) => f.word))].join(" or ");
+  const box = $("askNext"); box.hidden = false;
+  fill(box, el("b", { id: "askNextTitle", class: "ask" }, names.length > 1 ? `${listed} may each describe two things` : `${listed} may describe two things`),
+    el("p", { class: "hint", style: "margin:4px 0 10px" }, `As they are, the ${parts} details in ${names.length > 1 ? "them" : "it"} have no match in the ontologies you added, and will not be found by them.`),
+    el("div", { class: "row" }, el("button", { type: "button", class: "primary", onclick: async () => {
+      box.hidden = true; if (!await splitTables(open.map((f) => [f, S.splitChoice[f.term]()]), "split")) return;
+      fill($("reuseStatus"), el("div", { class: "status ok" }, `Kept as two. The ${parts} details now have matches of their own, below. Press Next when they look right.`)); $("reuseStatus").scrollIntoView({ block: "center" }); } }, "Keep them as two"),
+      el("button", { type: "button", onclick: async () => { box.hidden = true; if (await splitTables(open.map((f) => [f]), "left")) goOn(); } }, "Continue as they are"),
+      el("button", { type: "button", class: "link", onclick: () => { box.hidden = true; $("findings").scrollIntoView({ block: "center" }); drawPath(); } }, "Show me")));
+  drawPath(); box.querySelector("button").focus(); return true;
+}
+function drawFindings() {
+  S.splitChoice = {}; $("askNext").hidden = true;
+  const tag = (kind, text) => el("span", { class: "tag " + kind }, text), cap = (w) => w[0].toUpperCase() + w.slice(1);
+  fill($("findings"), ...(S.reuse.findings || []).map((f) => {
+    const x = f.facts || {}, ex = x.example, name = words(f.term), whose = { organization: "company", person: "person" }[f.own];
+    if (f.state !== "open") return el("div", { class: "finding small" }, el("div", { class: "row" }, el("span", {}, f.state === "split" ? ["In ", el("b", {}, name), ", the ", whose, " and the ", f.word, " are two linked things."] : [el("b", {}, name), " stays one thing."].flat()),
+      el("button", { type: "button", onclick: () => splitTable(f, "open") }, f.state === "split" ? "Make them one again" : "Ask again")));
+    const boxes = [...f.moved.slice(1).map((c) => [c, true]), ...f.unsure.map((c) => [c, false])].map(([c, on]) => { const box = el("input", { type: "checkbox", value: c.term }); box.checked = on; return [box, el("label", { class: "inline" }, box, " " + c.name)]; });
+    const known = f.unsure.map((c) => c.name), choice = S.splitChoice[f.term] = () => [f.moved[0].term, ...boxes.filter((b) => b[0].checked).map((b) => b[0].value)];
+    return el("div", { class: "finding" }, el("b", { class: "ask" }, `Each row of ${name} looks like a ${whose} and a ${f.word === "contact" ? "contact person" : f.word}`),
+      el("div", { class: "pair" }, el("div", {}, tag(f.own, cap(whose)), el("div", {}, ex && ex.own ? ex.own : `One for each row of ${name}`)), el("div", {}, tag(f.part, cap(f.word)), el("div", {}, ex ? ex.part : f.moved.map((c) => c.name).join(", ")))),
+      el("p", { class: "hint" }, "Kept as two, each can be found as what it is, and they stay linked. ", x.rows ? `${x.have === x.rows ? "Every row has" : `${x.have} of ${x.rows} rows have`} a ${f.word}. ` : "",
+        x.repeat ? "Some names appear in more than one row. They are kept apart, since two of them can share a name." : ""),
+      el("div", { class: "lv-d" }, el("div", { class: "sub" }, `These columns go with the ${f.word}. Those not ticked stay with the ${whose}:`), el("div", { class: "keyCols", role: "group", "aria-label": `Columns of the ${f.word}` }, el("label", { class: "inline" }, el("input", { type: "checkbox", checked: true, disabled: true }), " " + f.moved[0].name), ...boxes.map((b) => b[1]))),
+      known.length ? el("p", { class: "hint lv-g" }, `The ${known.slice(0, 2).join(", ")} and the like stay with the ${whose}.`) : null,
+      el("div", { class: "row", style: "margin-top:8px" }, el("button", { type: "button", onclick: () => splitTable(f, "split", choice()) }, "Keep them as two"), el("button", { type: "button", onclick: () => splitTable(f, "left") }, "Leave as one")));
+  }));
+}
 function showReuse(keep = false, body = {}) {
-  const r = S.reuse;
+  const r = S.reuse; drawFindings();
   fill($("reuseList"), ...r.ontologies.map((o) => el("div", { class: "stage" }, el("b", {}, o.title), o.prefix ? el("span", { class: "badge" }, o.prefix) : null, el("code", {}, o.iri),
     el("span", { class: "sub" }, `${o.classes} classes · ${o.properties} properties`),
     el("button", { type: "button", "aria-label": "Remove " + o.title, onclick: async () => { const used = Object.keys(r.chosen).length; if (await reuse({ remove: o.iri }) && used) refreshOnto(); } }, "Remove"))));
@@ -986,24 +1036,26 @@ function showReuse(keep = false, body = {}) {
   // While matches are being worked on they are read back from the page, so that redrawing loses nothing.
   const typed = keep ? reuseChoices() : null;
   // After the document was edited, what it leaves out was left out on purpose.
-  if (S.nav.settled) { S.nav.settled = false; for (const [own, several] of Object.entries(r.suggested)) for (const s of several) if (!(r.chosen[own] || []).some((x) => x.iri === s.iri)) declined.add(own + "|" + s.iri); }
+  if (S.nav.settled) { S.nav.settled = false; for (const [own, several] of Object.entries(r.suggested)) for (const s of several) if (!s.ask && !(r.chosen[own] || []).some((x) => x.iri === s.iri)) declined.add(own + "|" + s.iri); }
   const entriesOf = (t) => {
     const suggested = r.suggested[t.term] || [], now = (typed ? typed[t.term] || [] : r.chosen[t.term] || []).filter((x) => !body.remove || fromOf(x.iri));
-    const fresh = suggested.filter((s) => !now.some((x) => x.iri === s.iri) && !(keep && S.nav.offered.has(t.term + "|" + s.iri)));
+    const fresh = suggested.filter((s) => !s.ask && !now.some((x) => x.iri === s.iri) && !(keep && S.nav.offered.has(t.term + "|" + s.iri)));
     suggested.forEach((s) => S.nav.offered.add(t.term + "|" + s.iri));
     return [...now.map((x) => ({ ...x, why: (suggested.find((s) => s.iri === x.iri) || {}).why })), ...fresh].filter((x) => !declined.has(t.term + "|" + x.iri));
   };
   const row = (t, entries) => {
     const list = el("div", {}, ...(entries.length ? entries : [{}]).map((g, n) => entry(t, g, n))), gaps = r.gaps[t.term] || [];
     let n = entries.length;
-    return el("div", { class: "reuse" + (entries.length ? "" : " lv-d") }, el("div", { class: "own lv-d" }, words(t.name), " ", el("span", { class: "sub" }, { class: "class", object: "link", datatype: "value" }[t.kind])),
-      el("div", {}, list, gaps.length ? el("div", { class: "hint lv-d" }, "Not matched: " + gaps.join("; ") + ".") : null,
+    const offers = (r.suggested[t.term] || []).filter((s) => s.ask && !entries.some((g) => g.iri === s.iri)).map((s) => el("div", { class: "say" }, el("div", {}, el("b", {}, words(t.name)), ": is this someone working for them? Then ", el("b", {}, about.get(s.iri).label), " ", el("span", { class: "badge" }, (fromOf(s.iri) || {}).prefix || ""), " fits too."),
+      el("button", { type: "button", onclick: (e) => { e.target.closest(".say").remove(); list.append(entry(t, { iri: s.iri, why: s.why }, ++n)); countReuse(); } }, "Yes, use it")));
+    return el("div", { class: "reuse" + (entries.length || offers.length ? "" : " lv-d") }, el("div", { class: "own lv-d" }, words(t.name), " ", el("span", { class: "sub" }, { class: "class", object: "link", datatype: "value" }[t.kind])),
+      el("div", {}, list, ...offers, gaps.length ? el("div", { class: "hint lv-d" }, "Not matched: " + gaps.join("; ") + ".") : null,
         entries.length ? el("button", { type: "button", class: "link lv-d", onclick: (e) => { list.append(entry(t, {}, ++n)); e.target.hidden = true; } }, "Add another match") : null));
   };
   const groups = Map.groupBy ? Map.groupBy(r.targets, (t) => t.of) : r.targets.reduce((m, t) => m.set(t.of, [...(m.get(t.of) || []), t]), new Map());
   const grouped = [...groups].map(([name, terms]) => [name, terms.map((t) => [t, entriesOf(t)])]);
   const opened = new Set([...document.querySelectorAll("#reuseTerms details[open]")].map((d) => d.dataset.of));
-  const back = [...declined].filter((k) => { const at = k.indexOf("|"); return (r.suggested[k.slice(0, at)] || []).some((s) => s.iri === k.slice(at + 1)); });
+  const back = [...declined].filter((k) => { const at = k.indexOf("|"); return (r.suggested[k.slice(0, at)] || []).some((s) => !s.ask && s.iri === k.slice(at + 1)); });
   fill($("reuseTerms"), ...lists, ...grouped.map(([name, terms]) => {
     const n = terms.reduce((sum, [, e]) => sum + e.length, 0);
     return el("details", { class: n ? "" : "lv-d", "data-of": name, open: keep && opened.size ? opened.has(name) : n > 0 && (groups.size <= 6 || S.level === "guided") }, el("summary", {}, name, el("span", { class: "sub" }, n ? ` · ${n} ${n === 1 ? "match" : "matches"}` : " · no matches")), ...terms.map(([t, e]) => row(t, e)));
@@ -1025,7 +1077,7 @@ function countReuse() {
 }
 async function applyReuse(choices) {
   // What was offered and not taken is not offered again unless asked for.
-  for (const [own, several] of Object.entries(S.reuse.suggested)) for (const s of several) if (!(choices[own] || []).some((x) => x.iri === s.iri)) S.nav.declined.add(own + "|" + s.iri);
+  for (const [own, several] of Object.entries(S.reuse.suggested)) for (const s of several) if (!s.ask && !(choices[own] || []).some((x) => x.iri === s.iri)) S.nav.declined.add(own + "|" + s.iri);
   working($("reuseStatus"), "Updating the ontology and the mapping…");
   try { await api("/api/reuse/apply", { choices, infer: reuseMode() === "infer" }); await refreshOnto(); await reuse({}); const n = flat(S.reuse.chosen).length;
     fill($("reuseStatus"), el("div", { class: "status ok" }, n ? `${n} cross-references in use.` : "No cross-references are in use.")); }
@@ -1047,16 +1099,19 @@ async function planViews() {
   resetViews(); working($("viewsStatus"), "Asking Virtuoso to compile the mapping…");
   try {
     const p = await api("/api/views/plan", {}); fill($("viewsStatus"));
-    if (p.published) { S.published = true; drawPath(); }
-    if (p.published) return fill($("viewsPlanBox"), el("p", {}, "RDF Views made by this demo are published under ", el("code", {}, p.base), "."), removeButton(p.base));
+    S.published = p.published ? (p.current ? "yes" : "older") : false; drawPath();
+    const there = !p.published ? null : el("div", { class: "note " + (p.current ? "stored" : "derived") }, el("b", {}, p.current ? "Published, and up to date." : "An earlier version is published."), " ",
+      p.current ? "What you have here is what is at " : "It does not have your latest choices. It is at ", el("code", {}, p.base), p.current ? "." : ", and stays there until the new one has been tried.");
+    if (p.problem) return fill($("viewsPlanBox"), there, el("div", { class: "status err" }, p.problem), removeButton(p.base));
+    if (p.current) return fill($("viewsPlanBox"), there, el("div", { class: "row lv-d" }, el("button", { type: "button", onclick: () => publishViews(p.base, !p.privateTables.length, p.engines[0] && p.infer ? p.engines[0] : "", true) }, "Publish it again")), removeButton(p.base));
     const engine = el("select", { id: "engine", "aria-describedby": "engineNote" }, ...p.engines.map((k) => el("option", { value: k }, ENGINE_NAMES[k][0])), el("option", { value: "", selected: !p.infer }, "None"));
     const engineNote = el("div", { class: "hint", id: "engineNote" });
     const explain = () => { engineNote.textContent = engine.value ? ENGINE_NAMES[engine.value][1] : p.infer ? "The shared terms will not find anything: the mapping leaves them to inference." : "Not needed: the mapping has the shared terms itself."; };
     engine.addEventListener("change", explain); explain();
     const open = el("input", { type: "checkbox", id: "openTables" }), blocked = p.collisions.length > 0;
-    const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value) }, "Publish");
+    const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value, p.published) }, p.published ? "Replace with this version" : "Publish");
     open.addEventListener("change", () => { go.disabled = blocked || !open.checked; });
-    fill($("viewsPlanBox"),
+    fill($("viewsPlanBox"), there,
       blocked ? el("div", { class: "status err" }, p.collisions.join(" ") + " Choose another base IRI above.") : null,
       (p.edited || []).length ? el("p", {}, `Uses what you edited by hand: ${p.edited.map((n) => n.toLowerCase()).join(", ")}.`) : null,
       el("p", { class: "lv-g" }, `Ready to publish ${p.classes} kinds of things under `, el("code", {}, p.base), p.reused ? `, with ${p.reused} cross-references.` : "."),
@@ -1067,15 +1122,15 @@ async function planViews() {
         `The server's SPARQL endpoint cannot read ${p.privateTables.length} of these tables now. Publishing lets anyone who can reach that endpoint read them:`,
         el("details", {}, el("summary", {}, "Tables"), el("ul", {}, ...p.privateTables.map((t) => el("li", {}, t)))),
         el("label", { class: "inline", for: "openTables" }, open, "Let the public SPARQL account read these tables")) : null,
-      el("div", { class: "row", style: "margin-top:10px" }, go));
+      el("div", { class: "row", style: "margin-top:10px" }, go), p.published ? removeButton(p.base) : null);
   } catch (e) { failed($("viewsStatus"), e); }
 }
-async function publishViews(base, openTables, engine) {
-  fill($("viewsPlanBox")); working($("viewsStatus"), "Publishing…");
+async function publishViews(base, openTables, engine, replace = false) {
+  fill($("viewsPlanBox")); working($("viewsStatus"), replace ? "Trying the new version, then replacing the old one…" : "Publishing…");
   try {
-    const r = await api("/api/views/publish", { base, openTables, engine });
-    fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : "err") }, r.published ? "Published." : "Not published. What had been made was removed again."));
-    S.published = r.published; drawPath();
+    const r = await api("/api/views/publish", { base, openTables, engine, replace });
+    fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : "err") }, r.published ? (replace ? "Published. The earlier version was replaced." : "Published.") : r.kept ? "Not published: Virtuoso did not take the new version. The earlier one is still there, untouched." : "Not published. What had been made was removed again."));
+    S.published = r.published ? "yes" : r.kept ? "older" : false; drawPath();
     fill($("viewsResult"), el("div", { class: r.published && r.steps.every((s) => s.status === "done") ? "lv-d" : "" }, stepList(r.steps)),
       r.trials.length ? [el("h2", { class: "lv-d", style: "margin-top:16px" }, "Asked in shared terms"), ...r.trials.map((t) => el("div", { class: "trial lv-d" },
         el("div", {}, el("span", { class: "badge " + (t.ok ? "ok" : "bad") }, t.ok ? "ok" : "wrong"), ` ${t.found} found with the rules, ${t.without} without. Your own terms give ${t.expected}. `, link(t.url, "Run it")), el("pre", {}, t.query)))] : null,
@@ -1111,7 +1166,7 @@ function setStep(step) {
   showTab(step === "choose" ? (["browse", "sql", "both"].includes(S.tab) ? S.tab : "browse") : step === "draft" && S.tab === "ingest" ? "ingest" : "onto");
 }
 function drawStep() {
-  const step = S.step, onto = !!S.onto;
+  const step = S.step, onto = !!S.onto; if (step !== "xref") $("askNext").hidden = true;
   $("main").classList.toggle("wide", ["draft", "xref", "publish"].includes(step)); $("side").hidden = !["connect", "choose"].includes(step);
   $("connCard").hidden = step !== "connect"; $("lookupCard").hidden = step !== "choose"; $("emptyState").hidden = step !== "connect";
   for (const b of document.querySelectorAll(".tab")) b.hidden = b.dataset.step !== step;
@@ -1128,15 +1183,20 @@ function drawStep() {
 function drawPath() {
   const names = stepNames(), at = names.findIndex(([k]) => k === S.step), picks = picksNow(), n = picks ? picks.tables.size : 0, used = S.reuse ? flat(S.reuse.chosen).length : 0;
   const about = { connect: S.nav ? form().dsn || S.nav.dbms : "", choose: S.nav ? (n ? `${n} ticked` : S.seen.has("choose") ? "All" : "") : "", draft: S.onto ? `${S.onto.things ? S.onto.things.length : S.onto.owl.classes} kinds of things` : "",
-    xref: used ? `${used} in use` : "Optional", publish: S.published ? "Published" : "" };
-  const done = { connect: !!S.nav, choose: at > 1, draft: !!S.onto && at > 2, xref: used > 0 && at !== 3, publish: !!S.published };
-  fill($("steps"), ...names.map(([key, label], i) => el("li", {}, el("button", { type: "button", class: done[key] ? "done" : "", "aria-current": key === S.step ? "step" : null, disabled: key !== "connect" && !S.nav, onclick: () => setStep(key) },
+    xref: used ? `${used} in use` : "Optional", publish: S.published === "yes" ? "Published" : S.published ? "Older version there" : "" };
+  const done = { connect: !!S.nav, choose: at > 1, draft: !!S.onto && at > 2, xref: used > 0 && at !== 3, publish: S.published === "yes" };
+  fill($("steps"), ...names.map(([key, label], i) => el("li", {}, el("button", { type: "button", class: done[key] ? "done" : "", "aria-current": key === S.step ? "step" : null, disabled: key !== "connect" && !S.nav, onclick: () => { if (key !== "publish" || !askFirst(() => goNext(key))) setStep(key); } },
     el("span", { class: "n", "aria-hidden": "true" }, done[key] && key !== S.step ? "✓" : i + 1), el("span", {}, el("b", {}, label), el("small", {}, about[key]))))));
   const nav = $("stepNav"), next = names[at + 1]; nav.hidden = S.step === "connect"; if (nav.hidden) return;
   const unsaved = S.step === "xref" && S.reuse && S.reuseUnsaved > 0, last = next && next[1].toLowerCase();
   const label = !next ? "" : S.step === "choose" ? (n ? `Next: draft from the ${n} ticked` : "Next: draft from all of them") : S.step === "draft" ? "Next: cross-reference" : unsaved ? `Next: use these ${S.reuseUnsaved} and ${last}` : used ? `Next: ${last}` : `Skip to ${last}`;
   fill(nav, at > 0 ? el("button", { type: "button", onclick: () => setStep(names[at - 1][0]) }, `Back to ${names[at - 1][1].toLowerCase()}`) : null,
-    next ? el("button", { type: "button", class: "primary", id: "next", onclick: async () => { if (S.step === "xref" && S.reuse && S.reuseUnsaved > -1) { $("next").disabled = true; await applyReuse(reuseChoices()); if (S.reuseUnsaved > -1) return drawPath(); } setStep(next[0]); } }, label) : null);
+    next ? el("button", { type: "button", class: "primary", id: "next", hidden: !$("askNext").hidden, onclick: () => { if (!askFirst(() => goNext(next[0]))) goNext(next[0]); } }, label) : null);
+}
+// On to the next step, with the matches as they are on the page.
+async function goNext(step) {
+  if (S.step === "xref" && S.reuse && S.reuseUnsaved > -1) { if ($("next")) $("next").disabled = true; await applyReuse(reuseChoices()); if (S.reuseUnsaved > -1) return drawPath(); }
+  setStep(step);
 }
 function setLevel(level) {
   S.level = level; document.body.dataset.level = level; try { localStorage.setItem("odbcdemo.level", level); } catch (_) {}
@@ -1158,7 +1218,7 @@ const words = (name) => name.replace(/_/g, " ");
 function drawThings() {
   const list = S.onto.things || [];
   if (!list.length) { $("draftCard").classList.add("open"); drawMore(); }
-  fill($("things"), ...list.map((t) => el("div", { class: "thing" }, el("b", {}, t.term), t.named ? null : el("span", { class: "badge warn", style: "margin-left:8px" }, "rows have no name yet"),
+  fill($("things"), ...list.map((t) => el("div", { class: "thing" }, el("b", {}, t.term), t.isA ? [" ", el("span", { class: "tag " + t.isA }, KINDS[t.isA][0][0].toUpperCase() + KINDS[t.isA][0].slice(1))] : null, t.named ? null : el("span", { class: "badge warn", style: "margin-left:8px" }, "rows have no name yet"),
     el("div", { class: "sub" }, t.values.slice(0, 6).map(words).join(", ") + (t.values.length > 6 ? ` and ${t.values.length - 6} more` : "")),
     t.links.length ? el("div", { class: "sub" }, "Linked to ", [...new Set(t.links.map((l) => l.to))].join(", ")) : null)),
     list.length ? null : el("p", { class: "hint" }, "The replay has no summary. The documents are below."));

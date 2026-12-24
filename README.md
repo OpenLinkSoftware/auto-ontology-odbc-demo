@@ -168,6 +168,22 @@ name does not suit, the reason is given.
 The demo checks that an ontology you added declares the term, and that it is of the right kind. Whether it *means* the same is
 for you to judge; a shared name is only a hint.
 
+### Tables that describe two things
+
+Each row of `Customers` is a company and a person to contact there, and one class cannot be both. With an ontology added that has
+classes for people and organizations, such as FOAF or Schema.org, the step points such tables out and shows a real row. It goes by
+column names (`ContactName` beside `CompanyName`), as the data cannot show it. Nothing changes unless you choose **Keep them as two**. Without an
+answer, **Next** stops once to ask, for all such tables together, as their contacts would otherwise go unmatched. If split:
+
+- The contact's columns move to a class of its own, `:CustomersContact`, linked by `:Customers_contact`. At the Detailed level you can
+  move others with them, such as `Phone`; otherwise they stay with the company.
+- A contact is named from the row's own key, `CustomersContact/ALFKI#this`. Two rows with the same contact name are kept as two
+  people. Rows without one get none.
+- Whether the contact works for the company (`schema:employee`) is asked, not assumed.
+
+It works the other way too, for people whose rows name their company. It appears in the RDF ontology, mapping, rules and RDF Views; the
+Ossie documents keep one term for a table.
+
 Rows can then be found by the shared terms in one of two ways:
 
 - **Write both terms in the R2RML mapping.** `:Orders` rows are also `schema:Order` rows. Standard R2RML, for any source and
@@ -206,7 +222,10 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 3. **Check.** One row and one ontology term are fetched over HTTP: a program must get RDF that describes them, and a browser
    a `303` to a page about them. If inference rules were made, up to three questions in shared terms are asked too, with and
    without the rules, and compared with the same questions in your own terms.
-4. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
+4. **Replace.** If an earlier version is published at the same base IRI, the page says whether it is up to date, and offers
+   **Replace with this version**. The new quad maps are first created under another name and dropped again; only if Virtuoso takes them
+   is the old version removed and the new one published. In between, for some seconds, the IRIs do not answer.
+5. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
 
 - **It can make data public.** The tables must be readable by the SPARQL account, so anyone who can reach the server's
   `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.

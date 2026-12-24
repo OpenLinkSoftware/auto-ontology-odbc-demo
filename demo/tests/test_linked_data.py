@@ -282,6 +282,7 @@ class Remote:
         self.quad_map, self.fails, self.folder_taken, self.private, self.ran = False, fails, folder_taken, private, []
         self.db = self
         self.lacks: set[str] = set()
+        self.trial, self.trial_free = False, False
         self.libraries: set[str] = set()
 
     def _maybe_fail(self, what: str) -> None:
@@ -291,6 +292,9 @@ class Remote:
 
     def execute(self, sql: str, *_: object):
         self._maybe_fail(sql)
+        if "r2rml#version>" in sql:
+            found = re.search(r'version> "(\w+)"', self.graphs.get(BASE + "r2rml#", ""))
+            return server.pd.DataFrame([[found[1]]] if found else [])
         if "granted" in sql:
             return server.pd.DataFrame([["Shop.app.Orders"]] if "granted" in self.graphs.get(BASE + "r2rml#", "") else [])
         if "RULE_SET" in sql or "SHACL_RULES" in sql:
@@ -316,7 +320,7 @@ class Remote:
         if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl)>", sql):
             return int(f"r2rml#{noted[1]}>" in self.graphs.get(BASE + "r2rml#", ""))
         if "UserMaps" in sql:
-            return int(self.quad_map)
+            return int(self.trial if linkeddata.quad_map_iri(linkeddata.Names(BASE[:-1] + "-trial/")) in sql else self.quad_map)
         if linkeddata.MARK in sql:
             return int(linkeddata.MARKED_BY in self.graphs.get(BASE + "r2rml#", ""))
         if "HTTP_PATH" in sql:
@@ -333,6 +337,10 @@ class Remote:
         name = re.search(r"(?i)library <([^>]+)>", sparql)
         if name:
             (self.libraries.discard if sparql.startswith("DROP") else self.libraries.add)(name[1])
+        elif self.trial_free and not self.trial and not sparql.startswith("DROP"):
+            self.trial = True
+        elif self.trial and sparql.startswith("DROP"):
+            self.trial = self.trial_free = False
         else:
             self.quad_map = not sparql.startswith("DROP")
 
@@ -429,6 +437,41 @@ def test_no_library_is_dropped_that_was_not_made() -> None:
     linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
     linkeddata.remove(remote, BASE)
     assert not [r for r in remote.ran if "SPIN LIBRARY" in r]
+
+
+def test_a_new_version_replaces_the_old_one_once_it_has_been_tried() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    newer = plan(remote)
+    newer.ontology_ttl = "ontology, improved"
+    names = newer.names
+    assert linkeddata.published_version(remote, names) == plan(remote).fingerprint != newer.fingerprint
+    remote.trial_free = True
+    result = linkeddata.replace(remote, newer, open_tables=True, get=answers)
+    assert result["published"] and result["steps"][0]["name"] == "Try the new version out" and all(s["status"] == "done" for s in result["steps"])
+    assert remote.graphs[BASE + "ontology#"] == "ontology, improved" and linkeddata.published_version(remote, names) == newer.fingerprint
+    assert not [g for g in remote.graphs if "-trial" in g]
+    assert remote.ran.count("GRANT SELECT ON Shop.app.Orders TO SPARQL_SELECT") == 2  # taken back with the old one, given again for the new
+
+
+def test_a_version_virtuoso_refuses_leaves_the_old_one_alone() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    newer, before = plan(remote), dict(remote.graphs)
+    remote.trial_free, remote.fails = True, "create quad maps"
+    result = linkeddata.replace(remote, newer, open_tables=True, get=answers)
+    assert not result["published"] and result["kept"] and [s["status"] for s in result["steps"]] == ["failed"]
+    assert remote.graphs == before and remote.quad_map
+
+
+def test_only_this_demos_own_can_be_replaced_and_new_public_tables_need_consent() -> None:
+    remote = Remote()
+    with pytest.raises(linkeddata.LinkedDataError, match="Nothing made by this demo"):
+        linkeddata.replace(remote, plan(remote), open_tables=True)
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    with pytest.raises(linkeddata.LinkedDataError, match="cannot read these tables"):
+        linkeddata.replace(remote, plan(remote), open_tables=False)
+    assert remote.quad_map
 
 
 def test_making_tables_public_needs_consent() -> None:

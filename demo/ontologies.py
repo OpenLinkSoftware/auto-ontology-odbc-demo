@@ -312,14 +312,15 @@ def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> tuple[dic
         names.append(named)
     out: dict[str, list[dict[str, str]]] = {}
     gaps: dict[str, list[str]] = {}
+    people = {m.term for m in maps if m.is_a == "person"}
     for m in maps:
         own = targets([m])
-        found = [_suggest_one(m, own, o, named) for o, named in zip(ontologies, names)]
+        found = [_suggest_one(m, own, o, named, None, people) for o, named in zip(ontologies, names)]
         # What one ontology shows the rows to be holds for the others too.
         told = next(((kind, o.prefix or o.title) for (kind, _, _), o in zip(found, ontologies) if kind), None)
         for (kind, matches, no), o, named in zip(found, ontologies, names):
             if kind is None and told:
-                _, matches, no = _suggest_one(m, own, o, named, told)
+                _, matches, no = _suggest_one(m, own, o, named, told, people)
             for term, match in matches.items():
                 out.setdefault(term, []).append(match)
             for term, why in no.items():
@@ -328,7 +329,7 @@ def suggest(maps: list[r2rml.ClassMap], ontologies: list[Ontology]) -> tuple[dic
 
 
 def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontology, named: dict[str, list[Term]],
-                 told: tuple[Term, str] | None = None) -> tuple[Term | None, dict[str, dict[str, str]], dict[str, str]]:
+                 told: tuple[Term, str] | None = None, people: set[str] | None = None) -> tuple[Term | None, dict[str, dict[str, str]], dict[str, str]]:
     """What the rows of *m* are in *ontology*, a match for each of its terms, and why there is none for others."""
     out: dict[str, dict[str, str]] = {}
     gaps: dict[str, str] = {}
@@ -352,11 +353,10 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
         return not term.applies or any(d not in ontology.terms or local_name(d) == "Thing" for d in term.applies)
 
     columns = {t["term"]: (t, candidates(t)) for t in own if t["kind"] != "class"}
-    kind = next(iter(candidates(own[0])), None)
-    why = "same name"
+    kind = next((t for t in named.get(m.is_a, []) if t.kind == "class"), None) if m.is_a else None
+    why = f"you said these are {'people' if m.is_a == 'person' else 'companies'}"
     if kind is None:
-        if any(re.match(r"(company|organi[sz]ation)", _same(t["name"])) for t, _ in columns.values()):
-            kind, why = next((t for t in named.get("organization", []) if t.kind == "class"), None), "it has a company name"
+        kind, why = next(iter(candidates(own[0])), None), "same name"
     if kind is None:
         votes: dict[str, list[str]] = {}
         for t, terms in columns.values():
@@ -365,6 +365,8 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
         ranked = sorted(votes.items(), key=lambda v: -len(v[1]))
         if ranked and len(ranked[0][1]) > 1 and (len(ranked) == 1 or len(ranked[1][1]) < len(ranked[0][1])):
             kind, why = ontology.terms[ranked[0][0]], "it has " + ", ".join(ranked[0][1][:3])
+    if kind is None and any(re.match(r"(company|organi[sz]ation)", _same(t["name"])) for t, _ in columns.values()):
+        kind, why = next((t for t in named.get("organization", []) if t.kind == "class"), None), "it has a company name"
     if kind is None and told:
         kind, why = next((t for t in named.get(_same(local_name(told[0].iri)), []) if t.kind == "class"), None), f"the same as in {told[1]}"
     if kind is not None:
@@ -387,6 +389,13 @@ def _suggest_one(m: r2rml.ClassMap, own: list[dict[str, str]], ontology: Ontolog
                 no.append(f"{label}:{local_name(term.iri)} is for {applies}" + (f", not {local_name(kind.iri)}" if kind else ""))
         if no:
             gaps[own_term] = no[0]
+    # A contact may work for the company or not. That is asked, not assumed.
+    for prop, to, _ in m.links:
+        if kind and prop not in out and people is not None and to in people:
+            works = next((t for t in named.get("employee", []) if fits("object", t) and is_a & set(t.applies)), None)
+            if works:
+                out[prop] = {"iri": works.iri, "why": "only if they work there", "ask": "yes"}
+                gaps.pop(prop, None)
     return kind, out, gaps
 
 

@@ -61,6 +61,7 @@ import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import rules  # noqa: E402
 import selection  # noqa: E402
+import twothings  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
     convert_auto_ontology_to_ossie_ontology,
@@ -793,7 +794,7 @@ def api_select(body: dict[str, Any]) -> dict[str, Any]:
         s.picked, s.keys = picked, keys
         s.data = selection.apply(s.full, picked, good)
         links = s.cache.get("links") or []
-        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer", "edits")}
+        s.cache = {k: v for k, v in s.cache.items() if k in ("base", "infer", "edits", "splits", "left")}
         if links:
             still = {t["term"] for t in ontologies.targets(_maps(s))}
             s.cache["links"] = [x for x in links if x.own in still]
@@ -1412,7 +1413,7 @@ def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], bas
     return {
         "turtle": r2rml.turtle(usable, base, db._getinfo(28)),  # SQL_IDENTIFIER_CASE
         "queryTurtle": r2rml.turtle(usable, base, db._getinfo(28), queries=True, quote=db._quote),
-        "tables": len(usable), "columns": sum(len(m.values) for m in usable),
+        "tables": len(done), "columns": sum(len(m.values) for m in usable),
         "links": sum(1 for m in usable for _, target, _ in m.links if target in terms), "skipped": skipped, "columnsLeftOut": unsaid,
     }
 
@@ -1420,7 +1421,7 @@ def r2rml_mapping(db: Any, data: dict[str, Any], maps: list[r2rml.ClassMap], bas
 def things(maps: list[r2rml.ClassMap]) -> list[dict[str, Any]]:
     """The ontology in a few words: each kind of thing, what is known of it, and what it is linked to."""
     mapped = {m.term for m in maps if m.key}
-    return [{"term": m.term, "named": bool(m.key), "values": [p.removeprefix(m.term + "_") for p, _, _ in m.values],
+    return [{"term": m.term, "named": bool(m.key), "isA": m.is_a, "values": [p.removeprefix(m.term + "_") for p, _, _ in m.values],
              "links": [{"name": p.removeprefix(m.term + "_"), "to": target} for p, target, _ in m.links if target in mapped]} for m in maps]
 
 
@@ -1453,7 +1454,8 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         raise ApiError(str(exc), 400, "ValueError") from exc
     links: list[ontologies.Link] = s.cache.get("links") or []
-    state = (base, tuple(links), infer := s.cache.get("infer") is True)
+    splits = s.cache.get("splits") or {}
+    state = (base, tuple(links), infer := s.cache.get("infer") is True, repr(sorted(splits.items())))
     if s.cache.get("ontologyState") == state:
         return _with_edits(s)
     result: dict[str, Any] = {"base": base, "publishable": _virtuoso(s.db)}
@@ -1475,6 +1477,13 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
                          "objectProperties": sketch.count("a owl:ObjectProperty"), "derivedFrom": "catalog"}
         maps = _maps_from_catalog(s.db, s.data)
     result["infer"] = infer
+    before = maps
+    for finding, moved in splits.values():
+        if any(m.term == finding.term and set(moved) <= {v[0] for v in m.values} for m in maps):
+            maps, result["owl"]["turtle"] = twothings.split(maps, result["owl"]["turtle"], finding, list(moved))
+            result["owl"]["classes"] += 1
+            result["owl"]["objectProperties"] += 1
+    s.cache["unsplit"] = before
     if links:
         added = list(ONTOLOGIES.values())
         if not infer:
@@ -1621,13 +1630,81 @@ def _maps(s: Session) -> list[r2rml.ClassMap]:
     return s.cache["maps"]
 
 
+def _row_facts(s: Session, finding: twothings.Finding, m: r2rml.ClassMap) -> dict[str, Any]:
+    """How many rows have the second thing, whether its name repeats, and one row to show. Kept, as it asks the source."""
+    column = {p: c for p, c, _ in m.values}
+    part, own, q = column[finding.naming], column.get(finding.own_naming), s.db._quote.strip()
+    kept = s.key_checks.setdefault(("facts", m.table, part), {})
+    if kept:
+        return kept
+
+    def quoted(name: str) -> str:
+        return q + name.replace(q, q * 2) + q if q else name
+
+    try:
+        counted = s.db.execute(f"SELECT COUNT(*) AS n, COUNT({quoted(part)}) AS m FROM {m.table}", timeout_s=KEY_CHECK_S)
+        kept.update(rows=int(counted.iloc[0, 0]), have=int(counted.iloc[0, 1]))
+        kept["repeat"] = bool(len(s.db.execute(limited_select(
+            s.db.dialect, f"{m.table} WHERE {quoted(part)} IS NOT NULL GROUP BY {quoted(part)} HAVING COUNT(*) > 1", 1, quoted(part)), timeout_s=KEY_CHECK_S)))
+        shown = [part, *([own] if own else [])]
+        row = s.db.execute(limited_select(s.db.dialect, f"{m.table} WHERE {quoted(part)} IS NOT NULL", 1, ", ".join(map(quoted, shown))), timeout_s=KEY_CHECK_S)
+        if len(row):
+            kept["example"] = {"part": jsonable(row.iloc[0, 0]), "own": jsonable(row.iloc[0, 1]) if own else None}
+    except (pyodbc.Error, StatementTimeout, ValueError):
+        kept.setdefault("rows", None)  # the question stands without them
+    return kept
+
+
+def _seen_twice(s: Session, added: list[ontologies.Ontology]) -> list[twothings.Finding]:
+    """What is found now, and what was split before, so that a split can be undone whatever ontologies are left."""
+    found = {f.term: f for f in twothings.find(s.cache["unsplit"], added)}
+    here = {m.term for m in s.cache["unsplit"]}
+    return list((found | {t: f for t, (f, _) in (s.cache.get("splits") or {}).items() if t in here}).values())
+
+
+def _findings(s: Session, added: list[ontologies.Ontology]) -> list[dict[str, Any]]:
+    out, splits, left = [], s.cache.get("splits") or {}, s.cache.get("left") or set()
+    _maps(s)
+    for finding in _seen_twice(s, added):
+        m = next(m for m in s.cache["unsplit"] if m.term == finding.term)
+        state = "split" if finding.term in splits else "left" if finding.term in left else "open"
+        out.append(twothings.describe(finding, state=state, facts=_row_facts(s, finding, m), chosen=list(splits[finding.term][1]) if state == "split" else list(finding.moved),
+                                      partTerm=twothings.part_term(finding.term, finding.word, set())))
+    return out
+
+
+def api_split(body: dict[str, Any]) -> dict[str, Any]:
+    """Keep the two things of a table apart (``split``, with the properties in ``moved``), as one (``left``), or ask again (``open``)."""
+    s, term, state = _need_session(), str(body.get("term")), body.get("state")
+    _maps(s)
+    finding = next((f for f in _seen_twice(s, list(ONTOLOGIES.values())) if f.term == term), None)
+    if finding is None:
+        raise ApiError(f"{term} is not a table with two things in it.", 400, "SplitError")
+    splits, left = s.cache.setdefault("splits", {}), s.cache.setdefault("left", set())
+    splits.pop(term, None)
+    left.discard(term)
+    if state == "split":
+        allowed = {*finding.moved, *finding.unsure}
+        moved = tuple(dict.fromkeys([finding.naming, *(str(p) for p in body.get("moved") or finding.moved)]))
+        if not set(moved) <= allowed:
+            raise ApiError("Only the columns offered can be moved.", 400, "SplitError")
+        splits[term] = (finding, moved)
+    elif state == "left":
+        left.add(term)
+    # Matches of properties that have moved, or gone back, no longer have anything to say.
+    links, s.cache["links"] = s.cache.get("links") or [], []
+    still = {t["term"] for t in ontologies.targets(api_ontology({}) and s.cache["maps"])}
+    s.cache["links"] = [x for x in links if x.own in still]
+    return api_ontology({})
+
+
 def _reuse_state(s: Session) -> dict[str, Any]:
     maps, added = _maps(s), list(ONTOLOGIES.values())
     suggested, gaps = ontologies.suggest(maps, added)
     chosen: dict[str, list[dict[str, str]]] = {}
     for x in s.cache.get("links") or []:
         chosen.setdefault(x.own, []).append({"iri": x.iri, "relation": x.relation})
-    return {"ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
+    return {"findings": _findings(s, added), "ontologies": ontologies.describe(added), "targets": ontologies.targets(maps),
             "suggested": suggested, "gaps": gaps, "infer": s.cache.get("infer") is True,
             "chosen": chosen}
 
@@ -1695,11 +1772,20 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
     """The quad maps as Virtuoso would make them, and what publishing them would do. Changes nothing."""
 
     def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        s.cache.pop("plan", None)
+        base = api_ontology({})["base"]
+        if not linkeddata.is_ours(remote, linkeddata.Names(base)):
+            return {**drawn(s, remote), "published": False}
+        there = linkeddata.published_version(remote, linkeddata.Names(base))
+        try:
+            new = drawn(s, remote)
+        except linkeddata.LinkedDataError as exc:  # what is there can still be removed
+            return {"base": base, "published": True, "current": False, "problem": str(exc)}
+        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": []}
+
+    def drawn(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
         result = api_ontology({})
         base = result["base"]
-        if linkeddata.is_ours(remote, linkeddata.Names(base)):
-            s.cache.pop("plan", None)
-            return {"base": base, "published": True}
         edited = s.cache.get("edits") or {}
         stale = [e["name"] for e in result["edits"].values() if e["stale"]]
         if stale:
@@ -1715,14 +1801,14 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
             if not classes:
                 raise linkeddata.LinkedDataError("The edited mapping gives its rows no class of this ontology, so there would be nothing to look up.")
         elif usable:
-            classes, tables, mapping = [m.term for m in usable], [m.table for m in usable], r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
+            classes, tables, mapping = [m.term for m in usable], list(dict.fromkeys(m.table for m in usable)), r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
         else:
             raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
         plan = linkeddata.prepare(remote, base=base, ontology_ttl=_in_use(s, result, "ontology") + "\n" + result.get("links", {}).get("turtle", ""),
                                   mapping_ttl=mapping, classes=classes, tables=tables, rules=s.cache["rules"],
                                   written={k: e.text for k, e in edited.items() if k in ("macros", "spin", "shacl")})
         s.cache["plan"] = plan
-        return {"base": base, "published": False, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
+        return {"base": base, "quadMaps": plan.quad_maps, "classes": len(plan.classes), "reused": len(s.cache.get("links") or []),
                 "engines": plan.engines, "rules": len(plan.rules), "edited": [e["name"] for e in result["edits"].values()], "infer": result["infer"],
                 "privateTables": plan.private_tables, "collisions": plan.collisions,
                 "graphs": {"data": plan.names.data, "ontology": plan.names.ontology, "mapping": plan.names.mapping}}
@@ -1736,7 +1822,7 @@ def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
         if plan is None or plan.names.base != body.get("base"):
             raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
         s.cache.pop("plan")
-        return linkeddata.publish(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
+        return (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
 
     return _publishing(action)
 
@@ -1765,6 +1851,7 @@ ROUTES = {
     "/api/edit": api_edit,
     "/api/edit/settle": api_edit_settle,
     "/api/prefixes": api_prefixes,
+    "/api/split": api_split,
     "/api/reuse": api_reuse,
     "/api/reuse/apply": api_reuse_apply,
     "/api/views/plan": api_views_plan,
