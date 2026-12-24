@@ -55,6 +55,7 @@ from auto_ontology.connectors.registry import (  # noqa: E402
     redact_connection_string,
 )
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
+import attach  # noqa: E402
 import edits  # noqa: E402
 import linkeddata  # noqa: E402
 import ontologies  # noqa: E402
@@ -276,6 +277,7 @@ class Session:
         self.extract_seconds = 0.0
         self.form: dict[str, Any] = {}  # how it was opened, for the publisher's own connection
         self.cache: dict[str, Any] = {}
+        self.target: dict[str, Any] = {}  # the Virtuoso server to publish in, if the source is another database
 
     def close(self) -> None:
         if self.db is not None:
@@ -284,7 +286,7 @@ class Session:
             except Exception:  # noqa: BLE001
                 pass
         self.db, self.full, self.data, self.meta, self.form, self.cache = None, {}, {}, {}, {}, {}
-        self.picked, self.keys, self.key_checks = set(), {}, {}
+        self.picked, self.keys, self.key_checks, self.target = set(), {}, {}, {}
 
 
 SESSION = Session()
@@ -1750,10 +1752,100 @@ def api_reuse_apply(body: dict[str, Any]) -> dict[str, Any]:
 
 def _publisher(s: Session) -> linkeddata.Remote:
     """A session of its own, so that a failure in the middle cannot disturb the one the page reads with."""
-    if not _virtuoso(s.db):
-        raise ApiError(f"RDF Views are a feature of Virtuoso, and this source is {s.db.dbms_name}.", 400, "NotVirtuoso")
-    db, _ = build_connector(s.form, catalog=None, schemas=None, label="linked-data")
+    if _virtuoso(s.db):
+        form = s.form
+    elif s.target:
+        form = s.target
+    else:
+        raise ApiError(f"RDF Views are made in Virtuoso. Choose the server to make them in: this source is {s.db.dbms_name}.", 400, "NoTarget")
+    db, _ = build_connector(form, catalog=None, schemas=None, label="linked-data")
     return linkeddata.Remote(db)
+
+
+# --- a Virtuoso server for the views of another database ---------------------------------------------------
+
+
+def _to_attach(s: Session) -> list[attach.Table]:
+    """The tables the mapping reads, as Virtuoso would ask the source for them."""
+    wanted = {m.table: m for m in _maps(s) if m.key}
+    elsewhere = [s.meta["catalog"]] if s.meta.get("catalog") and s.meta["catalog"] != NAV.default else []
+    out = []
+    for t in s.data["tables"].itertuples(index=False):
+        name = _sql_name(s.db, (t.table_schema, t.table_name))
+        if name not in wanted:
+            continue
+        standin = not t.table_schema or s.db._is_standin(t.table_schema, t.table_name)
+        c = s.data["columns"]
+        columns = c[(c["table_schema"] == t.table_schema) & (c["table_name"] == t.table_name)]["column_name"]
+        out.append(attach.Table(name, [*elsewhere, *([] if standin else [t.table_schema]), t.table_name], wanted[name].key, list(columns)))
+    return out
+
+
+def _look(s: Session, remote: linkeddata.Remote) -> attach.Source:
+    if s.form.get("kind", "dsn") != "dsn":
+        raise linkeddata.LinkedDataError("Virtuoso reaches a source by its DSN. Connect to this one by a DSN to publish it.")
+    tables = _to_attach(s)
+    if not tables:
+        raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
+    owner = (s.meta.get("schemas") or [None])[0] or s.meta.get("catalog") or NAV.default or s.db.dialect
+    source = attach.look(remote, (s.form.get("dsn") or "").strip(), tables, owner)
+    case = remote.db._getinfo(28)
+    s.cache["attached"] = {t.source: r2rml.table_name(attach.quoted(t.local), '"', case) for t in tables} if source.ready else None
+    return source
+
+
+def _told(s: Session, source: attach.Source, remote: linkeddata.Remote) -> dict[str, Any]:
+    return {"dsn": s.target.get("dsn"), "dbms": remote.db.dbms_name.strip(), "source": source.dsn, "sourceDbms": s.db.dbms_name.strip(), "visible": source.visible, "known": source.known, "ready": source.ready,
+            "login": (s.form.get("user") or "").strip(), "ours": len(attach.ours(remote)),
+            "tables": [{"name": t.remote[-1], "local": t.name, "attached": t.attached} for t in source.tables]}
+
+
+def api_target(body: dict[str, Any]) -> dict[str, Any]:
+    """Choose the Virtuoso server to publish in, and see what it can already read. Changes nothing there."""
+    s = _need_session()
+    if _virtuoso(s.db):
+        raise ApiError("This source is Virtuoso itself, so the views are made there.", 400, "TargetError")
+    if body.get("form"):
+        allowed = {"WideAsUTF16"} & {a for a in connection_policy()["dsnAttributes"]}
+        s.target = {"kind": "dsn", "attributes": "WideAsUTF16=Yes" if allowed else "", **{k: body["form"].get(k) for k in ("dsn", "user", "password", "useStored")}}
+
+    def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        if not _virtuoso(remote.db):
+            name = remote.db.dbms_name.strip()
+            s.target = {}
+            raise linkeddata.LinkedDataError(f"RDF Views are made in Virtuoso, and this is {name}. Choose a DSN of a Virtuoso server.")
+        base = s.cache.get("base") or default_base(s.db, s.meta)
+        if base.startswith("http://example.com/"):  # a placeholder no longer: this server can answer for its own addresses
+            name = "-".join(p for p in base.removeprefix("http://example.com/").split("/") if p)
+            if name in ("", "main"):  # what SQLite calls every database says nothing
+                name = (s.form.get("dsn") or "data").strip()
+            s.cache["base"] = linkeddata.home(remote) + re.sub(r"[^A-Za-z0-9._~-]+", "-", name) + "-rdf/"
+        return {**_told(s, _look(s, remote), remote), "ontology": api_ontology({})}
+
+    try:
+        return _publishing(action)
+    except ApiError:
+        if body.get("form"):
+            s.target = {}
+        raise
+
+
+def api_target_attach(body: dict[str, Any]) -> dict[str, Any]:
+    def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        source = _look(s, remote)
+        if not source.known and s.form.get("useStored"):
+            raise linkeddata.LinkedDataError("The stored local credential is not passed on to another server. Connect to the source with its own login.")
+        done = attach.attach(remote, source, (s.form.get("user") or "").strip(), s.form.get("password") or "", max(1, int(body.get("most") or 3)))
+        return {**done, **_told(s, _look(s, remote), remote)}
+
+    return _publishing(action)
+
+
+def api_target_detach(_: dict[str, Any]) -> dict[str, Any]:
+    def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        return {**attach.detach(remote), **_told(s, _look(s, remote), remote)}
+
+    return _publishing(action)
 
 
 def _publishing(action: Any) -> dict[str, Any]:
@@ -1761,7 +1853,7 @@ def _publishing(action: Any) -> dict[str, Any]:
     remote = _publisher(s)
     try:
         return action(s, remote)
-    except linkeddata.LinkedDataError as exc:
+    except (linkeddata.LinkedDataError, edits.EditError) as exc:
         raise ApiError(str(exc), 400, "LinkedDataError") from exc
     except pyodbc.Error as exc:
         raise ApiError(_pyodbc_message(exc), 400, "pyodbc.Error") from exc
@@ -1799,7 +1891,12 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
         stale = [e["name"] for e in result["edits"].values() if e["stale"]]
         if stale:
             raise linkeddata.LinkedDataError(f"Edited by hand, but the demo would now write it differently: {', '.join(n.lower() for n in stale)}. Choose which version to use first.")
-        usable = [m for m in _maps(s) if m.key]
+        usable, attached = [m for m in _maps(s) if m.key], None
+        if not _virtuoso(s.db):
+            if not _look(s, remote).ready:
+                raise linkeddata.LinkedDataError("Virtuoso cannot read all of these tables yet. Attach them first.")
+            attached = s.cache["attached"]
+            usable = [replace(m, table=attached[m.table]) for m in usable]
         if "r2rml" in edited:
             try:
                 read = _read_mapping(s, edited["r2rml"].text, base)
@@ -1807,10 +1904,13 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
                 raise linkeddata.LinkedDataError(str(exc)) from exc
             classes = [c.removeprefix(base + "ontology#") for c in read.classes if c.startswith(base + "ontology#")]
             tables, mapping = read.tables, edits.without_double(edited["r2rml"].text)
+            if attached is not None:
+                mapping = edits.retarget(mapping, attached, s.db.dialect)
+                tables = list(dict.fromkeys(attached.get(t) or next((v for k, v in attached.items() if k.replace('"', "").casefold() == t.replace('"', "").casefold()), t) for t in tables))
             if not classes:
                 raise linkeddata.LinkedDataError("The edited mapping gives its rows no class of this ontology, so there would be nothing to look up.")
         elif usable:
-            classes, tables, mapping = [m.term for m in usable], list(dict.fromkeys(m.table for m in usable)), r2rml.turtle(_for_virtuoso(usable), base, s.db._getinfo(28))
+            classes, tables, mapping = [m.term for m in usable], list(dict.fromkeys(m.table for m in usable)), r2rml.turtle(_for_virtuoso(usable), base, remote.db._getinfo(28))
         else:
             raise linkeddata.LinkedDataError("Nothing here has a primary key, or columns chosen to identify its rows, so there are no rows that can be named.")
         plan = linkeddata.prepare(remote, base=base, ontology_ttl=_in_use(s, result, "ontology") + "\n" + result.get("links", {}).get("turtle", ""),
@@ -1831,6 +1931,7 @@ def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
         if plan is None or plan.names.base != body.get("base"):
             raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
         s.cache.pop("plan")
+        linkeddata.refuse_nearly_empty(remote, plan.tables)  # the figure may have changed since the review
         done = (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
         if done["published"]:
             done["inPlace"] = linkeddata.in_place(remote, plan.names, done["entities"])
@@ -1866,6 +1967,9 @@ ROUTES = {
     "/api/split": api_split,
     "/api/reuse": api_reuse,
     "/api/reuse/apply": api_reuse_apply,
+    "/api/target": api_target,
+    "/api/target/attach": api_target_attach,
+    "/api/target/detach": api_target_detach,
     "/api/views/plan": api_views_plan,
     "/api/views/publish": api_views_publish,
     "/api/views/remove": api_views_remove,

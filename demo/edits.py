@@ -163,6 +163,35 @@ def without_double(text: str) -> str:
     return graph.serialize(format="turtle")
 
 
+def retarget(text: str, names: dict[str, str], dialect: str) -> str:
+    """*text* with each of the source's tables called what it is called in Virtuoso, in its queries too."""
+    graph, known = parse(text), {k.replace('"', "").replace("`", "").replace("[", "").replace("]", "").casefold(): v for k, v in names.items()}
+
+    def local(name: str) -> str:
+        found = known.get(re.sub(r'["`\[\]]', "", name).casefold())
+        if found is None:
+            raise EditError(f"The mapping reads {name}, which is not among the tables attached to Virtuoso.")
+        return found
+
+    for s, _, table in list(graph.triples((None, RR.tableName, None))):
+        graph.set((s, RR.tableName, Literal(local(str(table)))))
+    for s, _, query in list(graph.triples((None, RR.sqlQuery, None))):
+        try:
+            tree = sqlglot.parse_one(str(query), read=dialect)
+        except sqlglot.errors.SqlglotError as exc:
+            raise EditError("A query of the edited mapping could not be put in Virtuoso's terms. Simplify it.") from exc
+        own = {c.alias_or_name.casefold() for c in tree.find_all(exp.CTE)}
+        for t in list(tree.find_all(exp.Table)):
+            if t.name.casefold() in own and not t.db:
+                continue
+            new = exp.to_table(local(".".join(p.name for p in t.parts)), dialect="postgres")
+            if t.alias:
+                new.set("alias", exp.TableAlias(this=exp.to_identifier(t.alias)))
+            t.replace(new)
+        graph.set((s, RR.sqlQuery, Literal(tree.sql(dialect="postgres"))))
+    return graph.serialize(format="turtle")
+
+
 # --- the others -------------------------------------------------------------------------------------------
 
 

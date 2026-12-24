@@ -298,7 +298,7 @@
       <h2>From tables to linked data</h2>
       <p style="margin:0 0 6px">Choose a data source and press <b>Connect</b>. Then, one step at a time:</p>
       <ol style="margin:0;padding-left:20px;line-height:1.9"><li><b>Choose</b> the tables and views to use.</li><li><b>Draft</b> an ontology: what they describe, and how it is linked.</li>
-        <li><b>Cross-reference</b> it with ontologies others use, such as Schema.org.</li><li><b>Publish</b> it from Virtuoso, or download the files.</li></ol>
+        <li><b>Cross-reference</b> it with ontologies others use, such as Schema.org.</li><li><b>Publish</b> it as linked data from a Virtuoso server, whichever database the tables are in.</li></ol>
       <p class="hint" style="margin:8px 0 0">Your tables are only read. The detail control above changes how much is shown, never what is done.</p>
     </div>
 
@@ -458,8 +458,21 @@
         </div>
       </div>
 
+      <div class="card" id="targetCard" hidden>
+        <h2>Virtuoso server for the RDF Views</h2>
+        <div id="targetBody"></div>
+        <form id="targetForm" hidden>
+          <label for="targetDsn">Virtuoso server (User or System DSN)</label><select id="targetDsn"></select>
+          <label for="targetUser">User</label><input type="text" id="targetUser" autocomplete="off">
+          <div class="row" style="margin-top:8px" role="radiogroup" aria-label="Password source for the Virtuoso server"><label class="inline"><input type="radio" name="targetCred" value="stored" id="targetStored"> Stored local credential</label><label class="inline"><input type="radio" name="targetCred" value="typed" id="targetTyped"> Enter password</label></div>
+          <input type="password" id="targetPassword" placeholder="Password (kept in memory only)" autocomplete="off" hidden style="margin-top:8px">
+          <div class="row" style="margin-top:12px"><button type="submit" id="targetUse">Use this server</button><button type="button" id="targetCancel">Cancel</button></div>
+        </form>
+        <div id="targetStatus" role="status" aria-live="polite"></div>
+      </div>
+
       <div class="card" id="viewsCard" hidden>
-        <h2>Publish as Linked Data from Virtuoso</h2>
+        <h2>RDF Views, published as Linked Data</h2>
         <p class="hint">Turns the R2RML mapping into RDF Views (quad maps) in this Virtuoso server. The rows stay in their tables; nothing is copied. Every
           IRI is then an address that answers: RDF to a program, and a page about the thing to a browser.</p>
         <div id="viewsStatus" role="status" aria-live="polite"></div>
@@ -624,7 +637,7 @@ async function connect() {
   try {
     const info = await api("/api/open", { form: form(), catalog: $("catalog").value.trim() });
     Object.assign(S, { nav: { ...info, picks: {}, declined: new Set(), offered: new Set() }, connected: null, tables: [], selected: null, work: null, extracted: "", extractLoaded: false, ontoLoaded: false, reuse: null, sampleSql: "", lists: {}, kind: "tables" });
-    S.published = false; S.onto = null; S.drafts = {}; S.seen = new Set(["connect"]); $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
+    S.published = false; S.onto = null; S.target = S.targetForm = null; S.targeting = false; S.drafts = {}; S.seen = new Set(["connect"]); $("connSummary").textContent = `Connection: ${form().kind === "dsn" ? form().dsn : form().driver || form().filedsn}`;
     setStatus($("connStatus"), `Connected to ${info.dbms} (dialect ${info.dialect}).`, "ok");
     if (!$("dialect").value) $("dialect").options[0].textContent = `Automatic (${info.dialect})`;
     $("qObject").value = "%";
@@ -919,7 +932,7 @@ async function loadOnto() {
   if (!S.connected || S.ontoLoaded) return;
   showNote("ossieText", "Loading…"); showNote("ttl", "Loading…");
   try {
-    const r = await api("/api/ontology", { base: S.base }); S.ontoLoaded = true; S.onto = r; $("baseIri").value = r.base || "";
+    const r = await api("/api/ontology", { base: S.base }); S.ontoLoaded = true; S.onto = r; S.target = null; $("baseIri").value = r.base || "";
     $("baseHint").hidden = !/^http:\/\/example\.com\//.test(r.base || "");
     const o = r.ossie;
     if (o.error) {
@@ -1129,7 +1142,7 @@ function showReuse(keep = false, body = {}) {
   const row = (t, entries) => {
     const list = el("div", {}, ...(entries.length ? entries : [{}]).map((g, n) => entry(t, g, n))), gaps = r.gaps[t.term] || [];
     let n = entries.length;
-    const offers = (r.suggested[t.term] || []).filter((s) => s.ask && !entries.some((g) => g.iri === s.iri)).map((s) => el("div", { class: "say" }, el("div", {}, el("b", {}, words(t.name)), ": is this someone working for them? Then ", el("b", {}, about.get(s.iri).label), " ", el("span", { class: "badge" }, (fromOf(s.iri) || {}).prefix || ""), " fits too."),
+    const offers = (r.suggested[t.term] || []).filter((s) => s.ask && !entries.some((g) => g.iri === s.iri)).map((s) => el("div", { class: "say" }, el("div", {}, el("b", {}, words(t.name)), `: ${s.question} Then `, el("b", {}, about.get(s.iri).label), " ", el("span", { class: "badge" }, ((o) => o ? o.prefix || o.title : "")(fromOf(s.iri))), " fits too."),
       el("button", { type: "button", onclick: (e) => { e.target.closest(".say").remove(); list.append(entry(t, { iri: s.iri, why: s.why }, ++n)); countReuse(); } }, "Yes, use it")));
     return el("div", { class: "reuse" + (entries.length || offers.length ? "" : " lv-d") }, el("div", { class: "own lv-d" }, words(t.name), " ", el("span", { class: "sub" }, { class: "class", object: "link", datatype: "value" }[t.kind])),
       el("div", {}, list, ...offers, gaps.length ? el("div", { class: "hint lv-d" }, "Not matched: " + gaps.join("; ") + ".") : null,
@@ -1168,6 +1181,57 @@ async function applyReuse(choices) {
 }
 async function refreshOnto() { S.ontoLoaded = false; await loadOnto(); }
 
+// ---- a Virtuoso server for the rows of another database ------------------------------------
+const targetValues = () => ({ dsn: $("targetDsn").value, user: $("targetUser").value.trim(), useStored: $("targetStored").checked && !$("targetStored").disabled, password: $("targetPassword").value });
+function drawTargetForm(open) {
+  const servers = S.env.dsns.filter((d) => d.virtuoso), now = S.targetForm || {};
+  if (!$("targetDsn").options.length) { fill($("targetDsn"), ...servers.map((d) => el("option", { value: d.name }, d.name + (d.local ? " · on this computer" : "")))); $("targetDsn").value = now.dsn || S.env.defaults.dsn; $("targetUser").value = now.user || S.env.defaults.user; }
+  const entry = servers.find((d) => d.name === $("targetDsn").value), can = S.env.storedCredential && entry && entry.local;
+  $("targetStored").disabled = !can; if (!document.querySelector("input[name=targetCred]:checked") || !can) (can ? $("targetStored") : $("targetTyped")).checked = true;
+  $("targetPassword").hidden = $("targetStored").checked; $("targetForm").hidden = !open; $("targetCancel").hidden = !S.target;
+}
+async function loadTarget(form) {
+  const start = S.env.dsns.find((d) => d.name === S.env.defaults.dsn);
+  if (!form && !S.targetForm) { if (S.env.storedCredential && start && start.virtuoso && start.local) form = { dsn: start.name, user: S.env.defaults.user, useStored: true, password: "" }; else { fill($("targetBody"), el("p", {}, `Your tables are in ${S.nav.dbms}. A Virtuoso server can read them live and publish them as linked data. Choose one:`)); return drawTargetForm(true); } }
+  S.targeting = true; const nav = S.nav; $("targetForm").hidden = true; working($("targetStatus"), "Asking Virtuoso what it can read…");
+  try {
+    const r = await api("/api/target", form ? { form } : {}); if (nav !== S.nav) return;
+    if (form) S.targetForm = { dsn: form.dsn, user: form.user, useStored: form.useStored };
+    S.target = r; const moved = r.ontology.base !== S.onto.base; S.onto = r.ontology; if (moved) { $("baseIri").value = S.onto.base; $("baseHint").hidden = true; drawThings(); drawFiles(); showRdfDoc(); drawEdits(); }
+    fill($("targetStatus")); drawTarget(); resetViews();
+  } catch (e) { S.target = null; fill($("targetBody")); failed($("targetStatus"), e); drawTargetForm(true); }
+  finally { S.targeting = false; if (nav === S.nav && S.target) drawStep(); }
+}
+function drawTarget() {
+  const r = S.target, left = r.tables.filter((t) => !t.attached).length, n = r.tables.length, many = (k) => `${k} ${k === 1 ? "table" : "tables"}`;
+  const change = el("button", { type: "button", onclick: () => drawTargetForm(true) }, "Choose another server"), list = el("details", { class: "lv-d", style: "margin-top:10px" }, el("summary", {}, "The tables, and what they are called in Virtuoso"), el("ul", {}, ...r.tables.map((t) => el("li", {}, t.name, " → ", el("code", {}, t.local), t.attached ? "" : el("span", { class: "sub" }, " (not yet)")))));
+  $("targetForm").hidden = true;
+  if (r.ready) return fill($("targetBody"), el("div", { class: "note stored" }, el("b", {}, `${r.dsn} reads ${n === 1 ? "this table" : `these ${n} tables`} live from ${r.source}.`), ` The rows stay in ${r.sourceDbms}.`), list,
+    el("div", { class: "row", style: "margin-top:10px" }, change, r.ours && !S.published ? el("button", { type: "button", class: "lv-d", onclick: detachTables }, `Detach the ${many(r.ours)} this demo attached`) : null));
+  if (!r.visible) return fill($("targetBody"), el("div", { class: "status err" }, `${r.dsn} has no DSN called ${r.source}. Define it on the computer that Virtuoso server runs on, or choose another server.`), el("div", { class: "row", style: "margin-top:10px" }, change));
+  fill($("targetBody"), el("p", { style: "margin-top:0" }, `The RDF Views are made in Virtuoso, and your tables are in ${r.sourceDbms}. So first let `, el("b", {}, r.dsn), ` read the tables there, then publish. The rows stay where they are.`),
+    r.known ? null : el("div", { class: "note derived" }, el("b", {}, "Virtuoso will keep a login. "), r.login ? `To read ${r.source} whenever it is asked, it stores the user ${r.login} and the password you connected with.` : `To read ${r.source} whenever it is asked, it uses the login that DSN has.`),
+    el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "attachTables", onclick: attachTables }, left === n ? `Let Virtuoso read ${n === 1 ? "this table" : `these ${n} tables`}` : `Let Virtuoso read the other ${left}`), change), list);
+}
+async function attachTables() {
+  S.targeting = true; const nav = S.nav;
+  try {
+    for (;;) {
+      const at = S.target.tables.filter((t) => t.attached).length, n = S.target.tables.length; fill($("targetBody")); working($("targetStatus"), `Attaching table ${Math.min(at + 1, n)} of ${n}. Each takes a few seconds.`);
+      const r = await api("/api/target/attach", { most: 3 }); if (nav !== S.nav) return; S.target = { ...S.target, ...r };
+      if (r.failed.length) { failed($("targetStatus"), { message: "Not attached: " + r.failed.join("; ") }); break; }
+      if (r.ready) { fill($("targetStatus")); break; }
+    }
+  } catch (e) { failed($("targetStatus"), e); }
+  finally { S.targeting = false; if (nav === S.nav) { drawTarget(); drawStep(); if (S.target.ready) $("viewsCard").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); } }
+}
+async function detachTables() {
+  S.targeting = true; working($("targetStatus"), "Detaching…");
+  try { const r = await api("/api/target/detach", {}); S.target = { ...S.target, ...r }; fill($("targetStatus"), el("div", { class: "status " + (r.detached ? "ok" : "err") }, r.steps.map((s) => s.detail[0].toUpperCase() + s.detail.slice(1)).join(". ") + ". Nothing was changed in " + r.sourceDbms + ".")); resetViews(); }
+  catch (e) { failed($("targetStatus"), e); }
+  finally { S.targeting = false; drawTarget(); drawStep(); }
+}
+
 // ---- publishing in Virtuoso ------------------------------------------------------------
 const ENGINE_NAMES = {
   macros: ["Macro library", "Finds rows by shared terms alone. The best choice over RDF Views."],
@@ -1191,7 +1255,7 @@ async function planViews() {
   resetViews(); working($("viewsStatus"), "Asking Virtuoso to compile the mapping…");
   try {
     const p = await api("/api/views/plan", {}); fill($("viewsStatus"));
-    S.published = p.published ? (p.current ? "yes" : "older") : false; drawPath();
+    S.published = p.published ? (p.current ? "yes" : "older") : false; drawPath(); if (S.target) drawTarget();
     const there = !p.published ? null : el("div", { class: "note " + (p.current ? "stored" : "derived") }, el("b", {}, p.current ? "Published, and up to date." : "An earlier version is published."), " ",
       p.current ? "What you have here is what is at " : "It does not have your latest choices. It is at ", el("code", {}, p.base), p.current ? "." : ", and stays there until the new one has been tried.");
     if (p.problem) { fill($("viewsPlanBox"), there, el("div", { class: "status err" }, p.problem), oneOfEach(p.inPlace), removeButton(p.base)); return tech(...inPlace(p.inPlace), recheck()); }
@@ -1204,7 +1268,7 @@ async function planViews() {
     const explain = () => { engineNote.textContent = engine.value ? ENGINE_NAMES[engine.value][1] : p.infer ? "The shared terms will not find anything: the mapping leaves them to inference." : "Not needed: the mapping has the shared terms itself."; };
     engine.addEventListener("change", explain); explain();
     const open = el("input", { type: "checkbox", id: "openTables" }), blocked = p.collisions.length > 0;
-    const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value, p.published) }, p.published ? "Replace with this version" : "Publish");
+    const go = el("button", { type: "button", class: "primary", disabled: blocked || p.privateTables.length > 0, onclick: () => publishViews(p.base, open.checked, engine.value, p.published) }, p.published ? "Replace with this version" : "Publish the RDF Views");
     open.addEventListener("change", () => { go.disabled = blocked || !open.checked; });
     fill($("viewsPlanBox"), there,
       blocked ? el("div", { class: "status err" }, p.collisions.join(" ") + " Choose another base IRI above.") : null,
@@ -1229,7 +1293,7 @@ async function publishViews(base, openTables, engine, replace = false) {
   try {
     const r = await api("/api/views/publish", { base, openTables, engine, replace });
     fill($("viewsStatus"), el("div", { class: "status " + (r.published ? "ok" : "err") }, r.published ? (replace ? "Published. The earlier version was replaced." : "Published.") : r.kept ? "Not published: Virtuoso did not take the new version. The earlier one is still there, untouched." : "Not published. What had been made was removed again."));
-    S.published = r.published ? "yes" : r.kept ? "older" : false; drawPath();
+    S.published = r.published ? "yes" : r.kept ? "older" : false; drawPath(); if (S.target) drawTarget();
     const smooth = r.published && r.steps.every((s) => s.status === "done"), steps = part("What was done", stepList(r.steps));   // a step that failed is for everyone to see
     fill($("viewsResult"), smooth ? null : steps, oneOfEach(r.inPlace), r.published ? removeButton(base) : null, r.published ? null : el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Try again")));
     tech(...inPlace(r.inPlace), smooth ? steps : null,
@@ -1240,7 +1304,7 @@ async function publishViews(base, openTables, engine, replace = false) {
 }
 const removeButton = (base) => el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: async () => {
   fill($("viewsPlanBox")); fill($("viewsResult")); tech(); working($("viewsStatus"), "Removing…");
-  try { const r = await api("/api/views/remove", { base }); fill($("viewsStatus"), el("div", { class: "status " + (r.removed ? "ok" : "err") }, r.removed ? "Removed. The tables were not touched." : "Some of it could not be removed.")); S.published = false; drawPath(); const steps = part("What was done", stepList(r.steps)); tech(r.removed ? steps : null); fill($("viewsResult"), r.removed ? null : steps, el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Publish again"))); }
+  try { const r = await api("/api/views/remove", { base }); fill($("viewsStatus"), el("div", { class: "status " + (r.removed ? "ok" : "err") }, r.removed ? "Removed. The tables were not touched." : "Some of it could not be removed.")); S.published = false; drawPath(); if (S.target) drawTarget(); const steps = part("What was done", stepList(r.steps)); tech(r.removed ? steps : null); fill($("viewsResult"), r.removed ? null : steps, el("div", { class: "row", style: "margin-top:10px" }, el("button", { type: "button", onclick: planViews }, "Publish again"))); }
   catch (e) { failed($("viewsStatus"), e); }
 } }, "Remove these RDF Views"));
 
@@ -1258,9 +1322,8 @@ function download(name, text, type, said) {
 }
 
 // ---- the path: five steps, each with one main button, at three depths -------------------
-const virtuoso = () => !!S.nav && /virtuoso/i.test(S.nav.dbms);
 // A recording has no cross-references and cannot publish, so the replay ends with the draft.
-const stepNames = () => [["connect", "Connect"], ["choose", "Choose"], ["draft", "Draft"], ...(!S.nav || S.nav.selectable ? [["xref", "Cross-reference"], ["publish", !S.nav || virtuoso() ? "Publish" : "Export"]] : [])];
+const stepNames = () => [["connect", "Connect"], ["choose", "Choose"], ["draft", "Draft"], ...(!S.nav || S.nav.selectable ? [["xref", "Cross-reference"], ["publish", "Publish"]] : [])];
 function setStep(step) {
   if (step !== "connect" && !S.nav) return;
   S.step = step; S.seen.add(step); scrollTo(0, 0);
@@ -1277,8 +1340,10 @@ function drawStep() {
   $("thingsCard").hidden = step !== "draft"; $("docsMore").hidden = $("draftCard").hidden = step !== "draft" || $("p-onto").hidden; drawEdits();
   $("baseCard").hidden = !["draft", "publish"].includes(step); $("baseCard").classList.toggle("lv-d", step === "draft");
   $("reuseCard").hidden = step !== "xref" || !onto || S.onto.publishable === undefined;
-  $("viewsCard").hidden = step !== "publish" || !onto || !S.onto.publishable; $("filesCard").hidden = step !== "publish" || !onto;
+  const elsewhere = onto && S.onto.publishable === false;   // the rows are in another database, which Virtuoso is to read
+  $("targetCard").hidden = step !== "publish" || !elsewhere; $("viewsCard").hidden = step !== "publish" || !onto || !(S.onto.publishable || S.target && S.target.ready); $("filesCard").hidden = step !== "publish" || !onto;
   if (!$("reuseCard").hidden && !S.reuse) reuse({});
+  if (!$("targetCard").hidden && S.ontoLoaded && !S.target && !S.targeting) loadTarget();
   if (!$("viewsCard").hidden && S.ontoLoaded && !$("viewsStatus").firstChild && !$("viewsPlanBox").firstChild) planViews();
   drawPath();
 }
@@ -1455,6 +1520,9 @@ $("themeToggle").addEventListener("click", () => {
   try { localStorage.setItem(THEME_KEY, savedTheme); } catch (_) {}
   applyTheme();
 });
+$("targetForm").addEventListener("submit", (e) => { e.preventDefault(); loadTarget(targetValues()); });
+$("targetForm").addEventListener("change", (e) => { if (e.target.id === "targetDsn") { $("targetPassword").value = ""; const local = S.env.dsns.some((d) => d.name === $("targetDsn").value && d.local); if (!local) $("targetUser").value = ""; } drawTargetForm(true); });
+$("targetCancel").addEventListener("click", () => { $("targetForm").hidden = true; });
 $("levels").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setLevel(b.dataset.level); });
 let level = "guided"; try { level = localStorage.getItem("odbcdemo.level") || level; } catch (_) {}
 colourEditor($("sql"), () => "sql"); S.recolour = colourEditor($("docText"), () => docKey() === "macros" ? "sparql" : "turtle");

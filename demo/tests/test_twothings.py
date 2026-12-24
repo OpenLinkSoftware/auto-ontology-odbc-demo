@@ -8,6 +8,7 @@ from rdflib import OWL, RDF, RDFS, Graph, Namespace, URIRef
 from test_linked_data import PEOPLE, local, reader, table
 from test_server import RR, joins, server, shop  # noqa: F401 - shop is a fixture
 
+import naming  # noqa: E402
 import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import twothings  # noqa: E402
@@ -35,6 +36,46 @@ def test_a_person_with_a_company_is_two_things_the_other_way_round(people) -> No
 @pytest.mark.parametrize("columns", [("company_name", "phone"), ("last_name", "first_name", "title"), ("company_name", "contact_date"), ("order_date", "contact_name"), ("company_name", "manager_id"), ("company_name", "contacted")])
 def test_tables_that_describe_one_thing_are_left_alone(people, columns: tuple[str, ...]) -> None:
     assert twothings.find([table("T", *columns)], [people]) == []
+
+
+@pytest.mark.parametrize(("table_name", "names", "own", "part", "moved"), [
+    ("Customer", ("fname", "lname", "company", "address1", "city", "phone"), "person", "organization", ("company",)),  # Informix
+    ("Customer", ("FirstName", "LastName", "Company", "Phone"), "person", "organization", ("Company",)),  # Chinook
+    ("CUSTOMERS", ("CUST_FIRST_NM", "CUST_LAST_NM", "CUST_ORG_NM"), "person", "organization", ("CUST_ORG_NM",)),
+    ("clients", ("companyname", "contactfirstname", "contactlastname", "contacttel"), "organization", "person", ("contactfirstname", "contactlastname", "contacttel")),
+    ("trk_customer", ("name", "contact_name", "contact_email", "state"), "organization", "person", ("contact_name", "contact_email")),
+    ("SUPPLIER", ("S_NAME", "S_CONTACT_NAME", "S_PHONE"), "organization", "person", ("S_CONTACT_NAME",)),
+    ("Employees", ("name", "employer_name", "hired"), "person", "organization", ("employer_name",)),
+    ("Members", ("surname", "forename", "organisation"), "person", "organization", ("organisation",)),
+])
+def test_it_is_found_however_a_database_spells_its_names(people, table_name: str, names: tuple, own: str, part: str, moved: tuple) -> None:
+    (found,) = twothings.find([table(table_name, *names)], [people])
+    assert (found.own, found.part) == (own, part) and found.moved == tuple(f"{table_name}_{n}" for n in moved)
+
+
+@pytest.mark.parametrize(("table_name", "names"), [
+    ("projects", ("name", "contact_name")), ("customer", ("fname", "lname", "phone")), ("SUPPLIER", ("S_NAME", "S_ADDRESS", "S_PHONE")), ("orders", ("company_id", "contact_id")),
+    ("stock", ("description", "unit_price", "manu_code")), ("clients", ("clientname", "clientgender", "clientemail")), ("items", ("first_seen", "last_seen", "company"))])
+def test_like_names_of_other_things_do_not_mislead(people, table_name: str, names: tuple) -> None:
+    assert twothings.find([table(table_name, *names)], [people]) == []
+
+
+@pytest.mark.parametrize(("name", "said"), [("fname", "first name"), ("LAST_NM", "last name"), ("GivenName", "first name"), ("companyname", "company name"), ("zipcode", "postal code"),
+                                            ("address1", "address"), ("address2", "address 2"), ("HTTPStatus", "http status"), ("contaminant", "contaminant"), ("telno", "phone"), ("E_MAIL", "email"), ("Größe", "größe"), ("名前", "名前"), ("_", "")])
+def test_names_are_read_as_words(name: str, said: str) -> None:
+    assert naming.words(name) == said
+
+
+def test_informix_customers_are_matched_as_people_and_companies(people) -> None:
+    more = ontologies.load("http://schema.org/terms", reader(PEOPLE + " s:givenName a rdf:Property ; s:domainIncludes s:Person . s:worksFor a rdf:Property ; s:domainIncludes s:Person ."))
+    maps = [table("Customer", "fname", "lname", "company", "phone")]
+    whole, _ = ontologies.suggest(maps, [more])
+    assert local(whole) == {"Customer": "Person", "Customer_fname": "givenName", "Customer_lname": "familyName", "Customer_phone": "telephone"}, "the company's name is not the person's"
+    (found,) = twothings.find(maps, [more])
+    apart, _ = twothings.split(maps, "", found, list(found.moved))
+    suggested, _ = ontologies.suggest(apart, [more])
+    assert local(suggested) == {**local(whole), "Customer_company": "worksFor", "CustomerCompany": "Organization", "CustomerCompany_company": "name"}
+    assert suggested["Customer_company"][0]["ask"] == "yes" and "who they work for" in suggested["Customer_company"][0]["question"]
 
 
 def test_nothing_is_asked_without_classes_for_both() -> None:
