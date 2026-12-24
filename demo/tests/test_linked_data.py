@@ -216,6 +216,52 @@ def test_each_relation_is_said_in_its_own_words(maps, voc) -> None:
     assert V + "customer>" not in mapping and V + "note>" not in mapping  # a mapping cannot say the one, and must not say the other
 
 
+def two(own_foaf: str = "", own_schema: str = "") -> list[ontologies.Ontology]:
+    """Schema.org and FOAF in little, with what each says of the other."""
+    head = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix s: <http://schema.org/> . @prefix f: <http://xmlns.com/foaf/0.1/> . "
+    return [ontologies.load("http://schema.org/terms", reader(head + 's:Thing a rdfs:Class . s:Person a rdfs:Class ; rdfs:label "A \\"Person\\""@en ; rdfs:subClassOf s:Thing . s:Organization a rdfs:Class . s:name a owl:DatatypeProperty . ' + own_schema)),
+            ontologies.load("http://xmlns.com/foaf/0.1/", reader(head + "f:Agent a owl:Class . f:Person a owl:Class ; rdfs:subClassOf f:Agent . f:Organization a owl:Class . f:name a owl:DatatypeProperty . " + own_foaf))]
+
+
+S_, F_ = "http://schema.org/", "http://xmlns.com/foaf/0.1/"
+BOTH = {"Customer": [{"iri": S_ + "Person"}, {"iri": F_ + "Person"}], "CustomerCompany": [{"iri": S_ + "Organization"}, {"iri": F_ + "Organization"}]}
+
+
+def said_of(choices: dict, known: list) -> tuple[Graph, str, list]:
+    maps = [table("Customer", "fname"), table("CustomerCompany", "company")]
+    links = ontologies.check(choices, maps, known)
+    text = ontologies.cross_references(links, maps, known, BASE)
+    return Graph().parse(data=text), text, rules.derive(links, maps, known, BASE)
+
+
+@pytest.mark.parametrize("known", [two(own_foaf="f:Person owl:equivalentClass s:Person ."), two(own_schema="s:Person owl:equivalentClass f:Person .")])
+def test_shared_classes_that_an_ontology_calls_equivalent_are_said_to_be(known: list) -> None:
+    said, text, _ = said_of(BOTH, known)
+    assert (URIRef(S_ + "Person"), OWL.equivalentClass, URIRef(F_ + "Person")) in said
+    assert text.index("What the shared ontologies say") < text.index("Person> owl:equivalentClass") < text.index("Taken to be the same here")
+
+
+def test_shared_classes_of_one_name_chosen_for_one_class_are_taken_to_be_the_same_and_that_is_noted() -> None:
+    said, text, _ = said_of(BOTH, two(own_foaf="f:Person owl:equivalentClass s:Person ."))
+    assert (URIRef(S_ + "Organization"), OWL.equivalentClass, URIRef(F_ + "Organization")) in said
+    assert "Organization> owl:equivalentClass" in text.split("Taken to be the same here")[1] and "Person> owl:equivalentClass" not in text.split("Taken to be the same here")[1]
+    apart, text, _ = said_of({"Customer": BOTH["Customer"][:1], "CustomerCompany": BOTH["CustomerCompany"][1:]}, two())
+    assert not list(apart.triples((None, OWL.equivalentClass, None))) and "Taken" not in text
+
+
+def test_every_shared_term_used_is_declared_with_where_it_comes_from() -> None:
+    said, _, _ = said_of({**BOTH, "Customer_fname": [{"iri": S_ + "name", "relation": "close"}]}, two())
+    for iri in (S_ + "Person", S_ + "Thing", F_ + "Agent", F_ + "Organization"):
+        assert (URIRef(iri), RDF.type, OWL.Class) in said and said.value(URIRef(iri), RDFS.label) and said.value(URIRef(iri), RDFS.isDefinedBy)
+    assert str(said.value(URIRef(S_ + "Person"), RDFS.label)) == 'A "Person"' and (URIRef(S_ + "name"), RDF.type, OWL.DatatypeProperty) in said
+
+
+def test_rows_are_found_by_an_equivalent_that_was_not_chosen_itself() -> None:
+    said, _, found = said_of({"Customer": [{"iri": F_ + "Person"}]}, two(own_foaf="f:Person owl:equivalentClass s:Person ."))
+    assert {r.shared for r in found} == {F_ + "Person", F_ + "Agent", S_ + "Person", S_ + "Thing"}
+    assert (URIRef(S_ + "Person"), RDF.type, OWL.Class) in said
+
+
 # --- inference rules ----------------------------------------------------------------------------------------
 
 
@@ -284,6 +330,7 @@ class Remote:
         self.lacks: set[str] = set()
         self.trial, self.trial_free = False, False
         self.libraries: set[str] = set()
+        self.foreign = 0
 
     def _maybe_fail(self, what: str) -> None:
         self.ran.append(what)
@@ -315,6 +362,8 @@ class Remote:
 
     def scalar(self, sql: str, *_: object):
         self.ran.append(sql)
+        if "STRSTARTS" in sql:
+            return self.foreign
         if "__proc_exists" in sql:
             return None if any(x in sql for x in self.lacks) else 1
         if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl|terms)>", sql):
@@ -475,6 +524,42 @@ def test_a_version_virtuoso_refuses_leaves_the_old_one_alone() -> None:
     result = linkeddata.replace(remote, newer, open_tables=True, get=answers)
     assert not result["published"] and result["kept"] and [s["status"] for s in result["steps"]] == ["failed"]
     assert remote.graphs == before and remote.quad_map
+
+
+TRIAL = BASE[:-1] + "-trial/r2rml#"
+
+
+def test_what_an_earlier_try_left_behind_does_not_block_the_next() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    remote.graphs[TRIAL] = "left behind"
+    remote.trial_free = True
+    result = linkeddata.replace(remote, plan(remote), open_tables=True, get=answers)
+    assert result["published"] and TRIAL not in remote.graphs
+
+
+@pytest.mark.parametrize(("graphs", "foreign"), [({TRIAL: "x"}, 3), ({TRIAL: "x", BASE[:-1] + "-trial/ontology#": "y"}, 0)])
+def test_what_someone_else_put_at_the_trial_address_is_left_alone(graphs: dict, foreign: int) -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    remote.graphs.update(graphs)
+    remote.foreign, before = foreign, {**remote.graphs}
+    result = linkeddata.replace(remote, plan(remote), open_tables=True, get=answers)
+    assert result["kept"] and "another name" in result["steps"][0]["detail"] and remote.graphs == before
+
+
+def test_a_trial_that_cannot_be_dropped_still_clears_its_mapping() -> None:
+    remote = Remote()
+    linkeddata.publish(remote, plan(remote), open_tables=True, get=answers)
+    remote.trial_free, remote.fails = True, "DROP SILENT QUAD MAP"
+    result = linkeddata.replace(remote, plan(remote), open_tables=True, get=answers)
+    assert result["kept"] and TRIAL not in remote.graphs
+
+
+def test_a_free_name_is_found_beside_the_one_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    used = {BASE[:-1] + "-2/", BASE[:-1] + "-3/"}
+    monkeypatch.setattr(linkeddata, "_collisions", lambda _, names: ["taken"] if names.base in used else [])
+    assert linkeddata.free_base(Remote(), BASE) == linkeddata.free_base(Remote(), BASE[:-1] + "-2/") == BASE[:-1] + "-4/"
 
 
 def test_only_this_demos_own_can_be_replaced_and_new_public_tables_need_consent() -> None:

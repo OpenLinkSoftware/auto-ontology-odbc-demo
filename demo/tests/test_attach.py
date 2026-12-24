@@ -179,6 +179,13 @@ def test_detaching_takes_our_own_tables_their_constraints_and_the_login() -> Non
     assert remote.foreign == [("mine.x.y", "theirs", "mine.x.z")]
 
 
+def test_a_table_that_someone_elses_refers_to_can_still_be_detached() -> None:
+    remote = Virtuoso(attached={"mine.far.z": ("Far", "app.z", ["id"])}, own={"Shop.app.local"})
+    published(remote, "a")
+    remote.foreign = [("mine.far.z", "z_a", "far.app.a"), ("mine.far.z", "other", "mine.far.y")]
+    assert attach.detach(remote)["detached"] and set(remote.attached) == {"mine.far.z"} and remote.foreign == [("mine.far.z", "other", "mine.far.y")]
+
+
 def test_a_login_and_tables_that_were_there_before_stay() -> None:
     remote = Virtuoso(attached={"mine.far.a": ("Far", "app.a", ["id", "name"])})
     published(remote, "a", "b")

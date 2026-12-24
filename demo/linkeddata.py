@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+import jobs
 import rules as inference
 
 READ_CHUNK = 1200
@@ -298,10 +299,14 @@ def prepare(remote: Remote, *, base: str, ontology_ttl: str, mapping_ttl: str, c
 class _Steps(list):
     def run(self, name: str, action: Callable[[], Any]) -> bool:
         try:
+            jobs.checkpoint()
             self.append({"name": name, "status": "done", "detail": str(action() or "")})
             return True
         except Exception as exc:  # noqa: BLE001 - every failure is a step's result, shown on the page
             self.append({"name": name, "status": "failed", "detail": " ".join(str(a) for a in exc.args)[:600] or type(exc).__name__})
+            return False
+        except jobs.Cancelled:
+            self.append({"name": name, "status": "cancelled", "detail": "Cancelled before this was done."})
             return False
 
 
@@ -454,8 +459,16 @@ def publish(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
     if engine:
         ok = ok and steps.run("Make the inference rules", lambda: _make_rules(remote, plan, engine))
     if not ok:
-        undone = remove(remote, names.base)
-        return {"published": False, "steps": [*steps, *undone["steps"]], "entities": [], "checks": [], "trials": []}
+        undone: dict[str, Any] = {"removed": True, "steps": []}
+        if is_ours(remote, names):  # or it was stopped before anything was made
+            with jobs.commit("What was made is being removed again, so that nothing is left in part.", check=False):
+                undone = remove(remote, names.base)
+        return {"published": False, "cancelled": jobs.cancelled(), "undone": undone["removed"], "steps": [*steps, *undone["steps"]], "entities": [], "checks": [], "trials": []}
+    # The views are up. What follows only looks at them, and can be left out.
+    if not steps.run("Look up one row of each class", lambda: "") and jobs.cancelled():
+        steps[-1].update(name="Check the published views", detail="Cancelled. The views are published, and were not checked.")
+        return {"published": True, "steps": list(steps), "entities": [], "checks": [], "trials": []}
+    steps.pop()
     entities: list[dict[str, Any]] = []
     steps.run("Look up one row of each class", lambda: (entities.extend(samples(remote, plan)), f"{sum(1 for e in entities if e['iri'])} of {len(plan.classes)} classes have rows")[-1])
     first = next((e["iri"] for e in entities if e["iri"]), None)
@@ -484,21 +497,40 @@ def in_place(remote: Remote, names: Names, entities: list[dict[str, Any]] | None
             "graphs": {"rows": names.data, "ontology": names.ontology, "mapping": names.mapping}}
 
 
+def _sweep_trial(remote: Remote, names: Names) -> None:
+    """Clear away what an earlier try left behind, if it is that and nothing more."""
+    if not remote.triples(names.mapping) and not has_quad_map(remote, names):
+        return
+    foreign = int(remote.scalar(f"SPARQL DEFINE input:storage \"\" SELECT (COUNT(*) AS ?n) FROM <{names.mapping}> WHERE {{ ?s ?p ?o . FILTER (!STRSTARTS(STR(?s), '{names.mapping}')) }}") or 0)
+    if foreign or not remote.triples(names.mapping) or remote.triples(names.ontology):
+        raise LinkedDataError(f"Something this demo did not make is at {names.base}, which is needed to try the new version out. Publish under another name instead.")
+    if has_quad_map(remote, names):
+        remote.define(f"DROP SILENT QUAD MAP <{quad_map_iri(names)}>")
+    remote.clear(names.mapping)
+
+
+def free_base(remote: Remote, base: str) -> str:
+    """An address like *base* at which nothing is published yet."""
+    stem = re.sub(r"-\d+$", "", base[:-1])
+    return next((b for b in (f"{stem}-{n}/" for n in range(2, 30)) if not _collisions(remote, Names(b))), "")
+
+
 def try_out(remote: Remote, plan: Plan) -> str:
     """Create the plan's quad maps under another name and drop them, to learn whether Virtuoso takes them."""
     base = plan.names.base
     names = Names(base[:-1] + "-trial/")
-    if remote.triples(names.mapping) or has_quad_map(remote, names):
-        raise LinkedDataError(f"Something is already at {names.base}, which is needed to try the new version out.")
+    _sweep_trial(remote, names)
     try:
         remote.load(plan.mapping_ttl.replace(base, names.base), names.mapping)
         remote.define(shared_graph(remote.text(f"DB.DBA.R2RML_MAKE_QM_FROM_G('{names.mapping}', '{names.data}')")))
         if not has_quad_map(remote, names):
             raise LinkedDataError("Virtuoso reported no error, but the quad map is not there.")
     finally:
-        if has_quad_map(remote, names):
-            remote.define(f"DROP SILENT QUAD MAP <{quad_map_iri(names)}>")
-        remote.clear(names.mapping)
+        try:
+            if has_quad_map(remote, names):
+                remote.define(f"DROP SILENT QUAD MAP <{quad_map_iri(names)}>")
+        finally:  # or the next try would find it in the way
+            remote.clear(names.mapping)
     return "Virtuoso takes it"
 
 
@@ -512,14 +544,18 @@ def replace(remote: Remote, plan: Plan, *, open_tables: bool, engine: str = "", 
         raise LinkedDataError("This server cannot make rules of that kind.")
     steps = _Steps()
     if not steps.run("Try the new version out", lambda: try_out(remote, plan)):
-        return {"published": False, "kept": True, "steps": list(steps), "entities": [], "checks": [], "trials": []}
-    gone = remove(remote, plan.names.base)
-    steps += gone["steps"]
-    if not gone["removed"]:
-        return {"published": False, "steps": list(steps), "entities": [], "checks": [], "trials": []}
-    # Taking the old one down also took back what it had let the public read, so that is given again.
-    plan.private_tables = _private(remote, plan.tables)
-    done = publish(remote, plan, open_tables=True, engine=engine, get=get)
+        return {"published": False, "cancelled": jobs.cancelled(), "kept": True, "steps": list(steps), "entities": [], "checks": [], "trials": []}
+    try:
+        with jobs.commit("The earlier version is already being taken down, so the new one is put in its place."):
+            gone = remove(remote, plan.names.base)
+            steps += gone["steps"]
+            if not gone["removed"]:
+                return {"published": False, "steps": list(steps), "entities": [], "checks": [], "trials": []}
+            # Taking the old one down also took back what it had let the public read, so that is given again.
+            plan.private_tables = _private(remote, plan.tables)
+            done = publish(remote, plan, open_tables=True, engine=engine, get=get)
+    except jobs.Cancelled:
+        return {"published": False, "cancelled": True, "kept": True, "steps": list(steps), "entities": [], "checks": [], "trials": []}
     return {**done, "steps": [*steps, *done["steps"]]}
 
 

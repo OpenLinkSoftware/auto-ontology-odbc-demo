@@ -19,6 +19,7 @@ localhost, so it cannot be sent to a remote server.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import configparser
 import json
 import math
@@ -57,7 +58,10 @@ from auto_ontology.connectors.registry import (  # noqa: E402
 from auto_ontology.semantic.deterministic import to_term_name  # noqa: E402
 import attach  # noqa: E402
 import edits  # noqa: E402
+import jobs  # noqa: E402
 import linkeddata  # noqa: E402
+import sources  # noqa: E402
+import metadata as virtuoso_metadata  # noqa: E402
 import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import rules  # noqa: E402
@@ -370,7 +374,15 @@ def build_connector(form: dict[str, Any], *, catalog: str | None, schemas: list[
         connection["password"] = password
     try:
         url = build_connection_string(connection)
-        return create_connector(url, schemas=schemas or None), redact_connection_string(url)
+        db = create_connector(url, schemas=schemas or None)
+        db.conn = jobs.Connection(db.conn)
+        sources.adapt(db, schemas)
+        try:
+            jobs.checkpoint()  # opening a connection cannot be cut short, so it may have been cancelled meanwhile
+        except jobs.Cancelled:
+            db.close()
+            raise
+        return db, redact_connection_string(url)
     except ODBCConfigurationError as exc:
         raise ApiError(str(exc), 400, "ODBCConfigurationError") from exc
     except ValueError as exc:
@@ -494,6 +506,9 @@ def api_open(body: dict[str, Any]) -> dict[str, Any]:
         except pyodbc.Error as exc:
             db.close()
             raise ApiError(_pyodbc_message(exc), 400, "pyodbc.Error") from exc
+        except jobs.Cancelled:
+            db.close()
+            raise
         SESSION.close()
         NAV.close()
         home = next((n for n in names if n.casefold() == db._catalog.casefold()), db._catalog)
@@ -677,7 +692,11 @@ def api_definition(body: dict[str, Any]) -> dict[str, Any]:
         prefixes = [f"{db._quote_name(db._catalog)}."] if db._catalog and db._catalog_in_names else []
         for prefix in [*prefixes, ""]:
             try:
-                frame = db.execute(f"SELECT view_definition FROM {prefix}information_schema.views{where}", timeout_s=5)
+                if "postgres" in (db.dbms_name or "").casefold():
+                    every = sources.postgres_views(db, 15)
+                    frame = every[(every["table_name"] == body.get("name")) & (every["table_schema"] == (body.get("schema") or "public"))][["view_definition"]]
+                else:
+                    frame = db.execute(f"SELECT view_definition FROM {prefix}information_schema.views{where}", timeout_s=5)
             except (pyodbc.Error, StatementTimeout):
                 continue
             if len(frame) and frame.iloc[0, 0]:
@@ -725,6 +744,9 @@ def api_connect(body: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             db.close()
             raise ApiError(_pyodbc_message(exc) if isinstance(exc, pyodbc.Error) else str(exc), 400, type(exc).__name__) from exc
+        except jobs.Cancelled:
+            db.close()
+            raise
         SESSION.db, SESSION.full, SESSION.data, SESSION.extract_seconds = db, data, data, elapsed
         SESSION.form = dict(form)
         tables = data["tables"]
@@ -1146,12 +1168,20 @@ def native_document(db: Any, data: dict[str, Any]) -> tuple[dict[str, Any], list
     return doc, excluded
 
 
+def _described(semantic: str, name: str) -> str:
+    """The semantic model with a description, which the Ossie converter gives the ontology and the mapping but not this."""
+    if "description" in yaml.safe_load(semantic):
+        return semantic
+    line = yaml.safe_dump({"description": f"Datasets, fields and relationships of the {name} database"}, width=1000, allow_unicode=True)
+    return re.sub(r"(?m)^name:.*\n(?:[ \t]+.*\n)*", lambda found: found[0] + line, semantic, count=1)
+
+
 def ossie_documents(db: Any, data: dict[str, Any]) -> dict[str, Any]:
     doc, excluded = native_document(db, data)
     text = yaml.safe_dump(doc, sort_keys=False)
     name = db.database_name
     ontology, mapping = convert_auto_ontology_to_ossie_ontology(text, model_name=name)
-    semantic = convert_auto_ontology_to_ossie(text, model_name=name)
+    semantic = _described(convert_auto_ontology_to_ossie(text, model_name=name), name)
     parsed = yaml.safe_load(ontology)
     mapped = yaml.safe_load(mapping)
     concepts = parsed.get("ontology") or []
@@ -1663,6 +1693,9 @@ def _row_facts(s: Session, finding: twothings.Finding, m: r2rml.ClassMap) -> dic
             kept["example"] = {"part": jsonable(row.iloc[0, 0]), "own": jsonable(row.iloc[0, 1]) if own else None}
     except (pyodbc.Error, StatementTimeout, ValueError):
         kept.setdefault("rows", None)  # the question stands without them
+    except jobs.Cancelled:
+        kept.clear()  # to be asked in full another time
+        raise
     return kept
 
 
@@ -1727,6 +1760,7 @@ def api_reuse(body: dict[str, Any]) -> dict[str, Any]:
         if body.get("add"):
             added = ontologies.load(PREFIXES.resolve(str(body["add"])))
             added.prefix = PREFIXES.of(added.iri)
+            jobs.checkpoint()
             ONTOLOGIES[added.iri] = added
     except ontologies.OntologyError as exc:
         raise ApiError(str(exc), 400, "OntologyError") from exc
@@ -1838,21 +1872,24 @@ def api_target_attach(body: dict[str, Any]) -> dict[str, Any]:
         done = attach.attach(remote, source, (s.form.get("user") or "").strip(), s.form.get("password") or "", max(1, int(body.get("most") or 3)))
         return {**done, **_told(s, _look(s, remote), remote)}
 
-    return _publishing(action)
+    return _publishing(action, changes=True)
 
 
 def api_target_detach(_: dict[str, Any]) -> dict[str, Any]:
     def action(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
-        return {**attach.detach(remote), **_told(s, _look(s, remote), remote)}
+        with jobs.commit("The tables are being detached. Stopping now would leave that in part, so this finishes."):
+            return {**attach.detach(remote), **_told(s, _look(s, remote), remote)}
 
-    return _publishing(action)
+    return _publishing(action, changes=True)
 
 
-def _publishing(action: Any) -> dict[str, Any]:
+def _publishing(action: Any, changes: bool = False) -> dict[str, Any]:
+    """Do *action* with a session of its own on the server that publishes. If it *changes* that, no statement of it is cut off."""
     s = _need_session()
     remote = _publisher(s)
     try:
-        return action(s, remote)
+        with jobs.whole() if changes else contextlib.nullcontext():
+            return action(s, remote)
     except (linkeddata.LinkedDataError, edits.EditError) as exc:
         raise ApiError(str(exc), 400, "LinkedDataError") from exc
     except pyodbc.Error as exc:
@@ -1876,13 +1913,14 @@ def api_views_plan(_: dict[str, Any]) -> dict[str, Any]:
         s.cache.pop("plan", None)
         base = api_ontology({})["base"]
         if not linkeddata.is_ours(remote, linkeddata.Names(base)):
-            return {**drawn(s, remote), "published": False}
+            new = drawn(s, remote)
+            return {**new, "published": False, "freeBase": linkeddata.free_base(remote, base) if new["collisions"] else ""}
         there, in_place = linkeddata.published_version(remote, linkeddata.Names(base)), linkeddata.in_place(remote, linkeddata.Names(base))
         try:
             new = drawn(s, remote)
         except linkeddata.LinkedDataError as exc:  # what is there can still be removed
             return {"base": base, "published": True, "current": False, "problem": str(exc), "inPlace": in_place}
-        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": [], "inPlace": in_place}
+        return {**new, "published": True, "current": there == s.cache["plan"].fingerprint, "collisions": [], "inPlace": in_place, "freeBase": linkeddata.free_base(remote, base)}
 
     def drawn(s: Session, remote: linkeddata.Remote) -> dict[str, Any]:
         result = api_ontology({})
@@ -1930,18 +1968,61 @@ def api_views_publish(body: dict[str, Any]) -> dict[str, Any]:
         plan = s.cache.get("plan")
         if plan is None or plan.names.base != body.get("base"):
             raise linkeddata.LinkedDataError("Review the quad maps for this base IRI first.")
-        s.cache.pop("plan")
         linkeddata.refuse_nearly_empty(remote, plan.tables)  # the figure may have changed since the review
+        damage = _damage(remote)
+        if damage:
+            return {"published": False, "kept": body.get("replace") is True, **damage, "entities": [], "checks": [], "trials": []}
+        s.cache.pop("plan")
         done = (linkeddata.replace if body.get("replace") is True else linkeddata.publish)(remote, plan, open_tables=body.get("openTables") is True, engine=str(body.get("engine") or ""))
         if done["published"]:
             done["inPlace"] = linkeddata.in_place(remote, plan.names, done["entities"])
-        return done
+        return _checked(remote, done)
 
-    return _publishing(action)
+    return _publishing(action, changes=True)
 
 
 def api_views_remove(body: dict[str, Any]) -> dict[str, Any]:
-    return _publishing(lambda _s, remote: linkeddata.remove(remote, str(body.get("base") or "")))
+    def action(_: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        damage = _damage(remote)
+        if damage:
+            return {"removed": False, **damage}
+        with jobs.commit("The views are being taken down. Stopping now would leave them in part, so this finishes."):
+            return _checked(remote, linkeddata.remove(remote, str(body.get("base") or "")))
+
+    return _publishing(action, changes=True)
+
+
+CHECK = "Check Virtuoso's record of its views"
+
+
+def _damage(remote: linkeddata.Remote) -> dict[str, Any] | None:
+    """What is wrong with Virtuoso's record of its views, if anything. Changing a view then would fail, and make it worse."""
+    found = virtuoso_metadata.diagnose(remote)
+    if found["sound"]:
+        return None
+    return {"damage": found, "steps": [{"name": CHECK, "status": "failed", "detail": "It is damaged, so nothing was changed."}]}
+
+
+def _checked(remote: linkeddata.Remote, done: dict[str, Any]) -> dict[str, Any]:
+    """*done*, and whether it left Virtuoso's record sound."""
+    found = virtuoso_metadata.diagnose(remote)
+    step = {"name": CHECK, "status": "done" if found["sound"] else "failed", "detail": "sound, before and after" if found["sound"] else "sound before, damaged after: " + "; ".join(found["problems"])[:400]}
+    return {**done, "steps": [*done["steps"], step], **({} if found["sound"] else {"damage": found})}
+
+
+def api_metadata(body: dict[str, Any]) -> dict[str, Any]:
+    """Check Virtuoso's record of its views. With ``repair``, "loose" takes out pieces no view uses, "virtuoso" runs Virtuoso's own repair."""
+    actions = {None: virtuoso_metadata.diagnose, "loose": virtuoso_metadata.mend, "virtuoso": virtuoso_metadata.virtuosos_own}
+    if body.get("repair") not in actions:
+        raise ApiError("There is no such repair.", 400, "MetadataError")
+    if not body.get("repair"):
+        return _publishing(lambda _, remote: virtuoso_metadata.diagnose(remote), changes=True)
+
+    def action(_: Session, remote: linkeddata.Remote) -> dict[str, Any]:
+        with jobs.commit("The repair is under way. Stopping now could leave more damage, so this finishes."):
+            return actions[body.get("repair")](remote)
+
+    return _publishing(action, changes=True)
 
 
 ROUTES = {
@@ -1973,6 +2054,7 @@ ROUTES = {
     "/api/views/plan": api_views_plan,
     "/api/views/publish": api_views_publish,
     "/api/views/remove": api_views_remove,
+    "/api/metadata": api_metadata,
 }
 
 
@@ -2016,6 +2098,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_ok() or self.headers.get("X-Requested-With") != "odbc-demo":
             return self._json(403, {"error": "Forbidden"})
+        name = (self.headers.get("X-Job") or "")[:64]
+        if self.path == "/api/cancel":  # takes no lock, as what it stops holds them
+            return self._json(200, jobs.cancel(name))
         handler = ROUTES.get(self.path.split("?")[0])
         if handler is None:
             return self._json(404, {"error": "Not found"})
@@ -2024,11 +2109,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self._json(400, {"error": "Bad JSON"})
-        self._call(handler, body)
+        self._call(handler, body, name)
 
-    def _call(self, handler: Any, body: dict[str, Any]) -> None:
+    def _call(self, handler: Any, body: dict[str, Any], name: str = "") -> None:
         try:
-            self._json(200, handler(body))
+            with jobs.job(name):
+                done = handler(body)
+            self._json(200, done)
+        except jobs.Cancelled:
+            self._json(409, {"error": "Cancelled.", "kind": "Cancelled"})
         except ApiError as exc:
             self._json(exc.status, {"error": str(exc), "kind": exc.kind})
         except ODBCConfigurationError as exc:

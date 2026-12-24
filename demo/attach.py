@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
+import jobs
 from linkeddata import MARK, MARKED_BY, NARROW, LinkedDataError, Remote, _Steps
 
 REGISTRY = "urn:auto-ontology-odbc-demo:attached"
@@ -132,6 +133,7 @@ def attach(remote: Remote, source: Source, user: str = "", password: str = "", m
     for t in source.tables:
         if t.attached or done + len(failed) >= most:
             continue
+        jobs.checkpoint()  # between tables: those attached so far stay, and are in the register
         try:
             _note(remote, "table", t.name)
             key = f" PRIMARY KEY ({', '.join(quoted([k]) for k in t.key)})" if t.key else ""
@@ -191,7 +193,8 @@ def detach(remote: Remote) -> dict[str, Any]:
         # Attaching brings the source's foreign keys along, and a table that another refers to cannot be dropped.
         frame = remote.db.execute("SELECT DISTINCT FK_TABLE, FK_NAME, PK_TABLE FROM DB.DBA.SYS_FOREIGN_KEYS")
         for child, key, parent in ([str(v).rstrip("\x00") for v in row] for row in frame.itertuples(index=False)):
-            if child in going and parent in going:
+            # Virtuoso also links tables that were attached before to one that comes later, so the other may not be among ours.
+            if parent in going and (child in going or _is_attached(remote, child)):
                 remote.db.execute(f"ALTER TABLE {quoted(child.split('.', 2))} DROP CONSTRAINT {quoted([key])}")
         for name in going:
             remote.db.execute(f"DROP TABLE {quoted(name.split('.', 2))}")
