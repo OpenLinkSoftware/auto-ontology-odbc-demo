@@ -92,18 +92,25 @@ def _constructs(rules: list[Rule]) -> dict[str, list[str]]:
     return out
 
 
+def _rule_iris(of: str, constructs: list[str]) -> list[str]:
+    """An IRI for each rule of a class, in the graph of the rules: none is a blank node."""
+    return [f"<{of.replace('ontology#', 'rules#')}-{n}>" for n in range(1, len(constructs) + 1)]
+
+
 def spin(rules: list[Rule]) -> str:
     out = ["@prefix sp: <http://spinrdf.org/sp#> .", "@prefix spin: <http://spinrdf.org/spin#> .", "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", ""]
     for of, constructs in _constructs(rules).items():
-        out.append(f"<{of}> a rdfs:Class ;\n    spin:rule " + " ,\n        ".join(f'[ a sp:Construct ; sp:text "{c}" ]' for c in constructs) + " .\n")
+        iris = _rule_iris(of, constructs)
+        out += [f"<{of}> a rdfs:Class ;\n    spin:rule " + " ,\n        ".join(iris) + " .\n", *(f'{iri} a sp:Construct ;\n    sp:text "{c}" .' for iri, c in zip(iris, constructs)), ""]
     return "\n".join(out)
 
 
 def shacl(rules: list[Rule]) -> str:
     out = ["@prefix sh: <http://www.w3.org/ns/shacl#> .", ""]
     for of, constructs in _constructs(rules).items():
-        each = " ,\n        ".join(f'[ a sh:SPARQLRule ; sh:order {n} ; sh:construct "{c}" ]' for n, c in enumerate(constructs, 1))
-        out.append(f"<{of}Shape> a sh:NodeShape ;\n    sh:targetClass <{of}> ;\n    sh:rule {each} .\n")
+        iris = _rule_iris(of, constructs)
+        out += [f"<{of}Shape> a sh:NodeShape ;\n    sh:targetClass <{of}> ;\n    sh:rule " + " ,\n        ".join(iris) + " .\n",
+                *(f'{iri} a sh:SPARQLRule ;\n    sh:order {n} ;\n    sh:construct "{c}" .' for n, (iri, c) in enumerate(zip(iris, constructs), 1)), ""]
     return "\n".join(out)
 
 
@@ -135,5 +142,5 @@ def trials(rules: list[Rule], engine: str, data: str) -> list[Trial]:
                 sources = tuple(s for s in sources if not s.inverse)[:1]
                 head = f"?s a <{sources[0].of}> . {head}"
             own = " UNION ".join(f"{{ {pattern(s, kind)} }}" for s in sources)
-            out.append(Trial(f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {head} }}", f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {own} }}"))
+            out.append(Trial(f"SELECT DISTINCT ?s\nFROM <{data}>\nWHERE {{ {head} }}", f"SELECT DISTINCT ?s FROM <{data}> WHERE {{ {own} }}"))
     return out

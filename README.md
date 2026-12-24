@@ -113,6 +113,19 @@ See Setup above for how to start it.
 page from it that replays the run without connecting to anything. Recordings hold data from the source they were made
 against, so they are not in this repository; check a built page before sharing it.
 
+## The ontology's terms
+
+Every class and property the demo makes has a readable label, a description that names the table and column it comes from,
+`skos:prefLabel` and `skos:definition` beside them, and `rdfs:isDefinedBy` the ontology. Properties have a domain and a range, and a
+link between two different kinds of thing is declared asymmetric and irreflexive. The ontology (`<base>ontology#`) is an entity
+apart from the document that holds it (`<base>ontology`), each with a name of its own. With shared ontologies added, a term that has
+no match in them says that it was compared.
+
+Nothing the demo generates has a blank node: the parts of the mapping, the rules, and the lists behind `owl:hasKey` all have IRIs, so each
+can be looked up and linked to. An edited document that has some is pointed out.
+
+What still wants a person: a column whose value names a thing, such as `Country`, is a plain value here and not a link to one.
+
 ## R2RML mapping
 
 The RDF Ontology tab has two documents: the ontology, and an [R2RML](https://www.w3.org/TR/r2rml/) mapping, the W3C's
@@ -225,8 +238,13 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 4. **Replace.** If an earlier version is published at the same base IRI, the page says whether it is up to date, and offers
    **Replace with this version**. The new quad maps are first created under another name and dropped again; only if Virtuoso takes them
    is the old version removed and the new one published. In between, for some seconds, the IRIs do not answer.
-5. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
+5. **Look closer.** **Show the technical details** opens a panel with the published views as they are on the server, what was done, and
+   how the IRIs answered; the same link closes it. It starts closed at the Guided level and open at the others.
+6. **Remove.** Takes away everything publishing made, and only that. It works in a later session too, given the base IRI.
 
+- **The terms are described beside the rows.** The ontology goes into its own graph and into the graph of the views, because a page
+  about a row links to its class in that same graph. For this the quad maps are made without Virtuoso's `option (exclusive)`, which
+  hides stored triples in a view's graph.
 - **It can make data public.** The tables must be readable by the SPARQL account, so anyone who can reach the server's
   `/sparql` can then read them. The page lists the tables and asks first. Removing takes back only what was granted here.
 - **The base IRI must be on that server,** with a folder of its own. Existing graphs and virtual directories are never
@@ -238,7 +256,7 @@ server. Rows stay in their tables and are read live. It is the only thing the de
 
 ### Inference rules
 
-With cross-references in use, the review offers the kinds of rules this server has. They are applied as a query runs; no
+With cross-references in use, the review offers the kinds of rules this server has, and lists the others greyed out with the reason. They are applied as a query runs; no
 triples are added. What each can do over RDF Views, on 08.03.3335:
 
 | Kind | Made with | Over RDF Views |

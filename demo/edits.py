@@ -107,7 +107,7 @@ def read_mapping(text: str, base: str, *, dialect: str, read_only: Callable[[str
         source = graph.value(m, RR.logicalTable)
         table, query = graph.value(source, RR.tableName), graph.value(source, RR.sqlQuery)
         if (table is None) == (query is None):
-            raise EditError(f"{name} needs either an rr:tableName or an rr:sqlQuery.", line_of(text, f":{name} "))
+            raise EditError(f"{name} needs either an rr:tableName or an rr:sqlQuery.", line_of(text, f":{str(source).rsplit('#', 1)[-1]} a ") or line_of(text, f":{name} "))
         if query is not None:
             at = line_of(text, *[x.strip() for x in str(query).splitlines() if x.strip()][:1])
             ok, why = read_only(str(query), dialect)
@@ -182,7 +182,7 @@ def read_links(text: str, base: str, generated: str) -> dict[str, list[dict[str,
         own = str(s).removeprefix(base + "ontology#")
         if own != str(s) and p in relations and isinstance(o, URIRef):
             out.setdefault(own, []).append({"iri": str(o), "relation": relations[p]})
-        elif (s, p, o) not in said:
+        elif (s, p, o) not in said and p != URIRef("http://www.w3.org/2004/02/skos/core#editorialNote"):  # those are written anew
             raise EditError(f"Only statements that relate your own terms to shared ones are read here, not {_short(s)} {_short(p)} {_short(o)}. Put others in the ontology.",
                             line_of(text, str(s), _short(s)))
     return out
