@@ -317,7 +317,7 @@ class Remote:
         self.ran.append(sql)
         if "__proc_exists" in sql:
             return None if any(x in sql for x in self.lacks) else 1
-        if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl)>", sql):
+        if noted := re.search(r"r2rml#(ruleSet|macros|spin|shacl|terms)>", sql):
             return int(f"r2rml#{noted[1]}>" in self.graphs.get(BASE + "r2rml#", ""))
         if "UserMaps" in sql:
             return int(self.trial if linkeddata.quad_map_iri(linkeddata.Names(BASE[:-1] + "-trial/")) in sql else self.quad_map)

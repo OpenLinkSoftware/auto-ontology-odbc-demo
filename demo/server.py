@@ -61,6 +61,7 @@ import ontologies  # noqa: E402
 import r2rml  # noqa: E402
 import rules  # noqa: E402
 import selection  # noqa: E402
+import tbox  # noqa: E402
 import twothings  # noqa: E402
 from ossie_nvidia_auto_ontology import (  # noqa: E402
     convert_auto_ontology_to_ossie,
@@ -1484,6 +1485,7 @@ def api_ontology(body: dict[str, Any]) -> dict[str, Any]:
             result["owl"]["classes"] += 1
             result["owl"]["objectProperties"] += 1
     s.cache["unsplit"] = before
+    result["owl"]["turtle"] = tbox.complete(result["owl"]["turtle"], base, s.db.database_name, maps)
     if links:
         added = list(ONTOLOGIES.values())
         if not infer:
@@ -1567,7 +1569,12 @@ def api_edit(body: dict[str, Any]) -> dict[str, Any]:
         if doc == "links":
             s.cache["links"] = ontologies.check(edits.read_links(text, base, now), _maps(s), list(ONTOLOGIES.values()))
             return api_ontology({})
-        if doc == "macros":
+        if doc == "ontology":
+            lacking = tbox.unfinished(text, base) if edits.parse(text) else {}
+            if lacking:
+                term, what = next(iter(lacking.items()))
+                warnings = [f"{term} lacks {' and '.join(what)}" + (f", and {len(lacking) - 1} more terms lack something" if len(lacking) > 1 else "") + "."]
+        elif doc == "macros":
             edits.check_macros(text, linkeddata.Names(base).library("macros") if _virtuoso(s.db) else base + "library")
         elif doc == "r2rml":
             read = _read_mapping(s, text, base)

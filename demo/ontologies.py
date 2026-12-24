@@ -461,6 +461,12 @@ def cross_references(links: list[Link], maps: list[r2rml.ClassMap], ontologies: 
     if above:
         lines += ["", "# What the shared ontologies say about those terms",
                   *(f"<{low}> {RELATIONS['kind'][kind != 'class']} <{high}> ." for kind, low, high in above)]
+    linked = {x.own for x in links}
+    alone = [t["term"] for t in targets(maps) if t["term"] not in linked]
+    if alone and ontologies:
+        # Said, so that a term with no match can be told from one that nobody looked at.
+        checked = " and ".join(o.prefix or o.title.replace("\\", "").replace('"', "") for o in ontologies)
+        lines += ["", "# Terms with no shared one", *(f':{own} skos:editorialNote "Compared with {checked}: no shared term was chosen for this one."@en .' for own in alone)]
     return "\n".join([*lines, ""])
 
 
