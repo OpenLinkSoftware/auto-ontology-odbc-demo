@@ -10,12 +10,33 @@ The connector itself, and its documentation, are in that repository; this reposi
 
 ## Setup
 
-1. Get the connector: clone [Auto-Ontology](https://github.com/NVIDIA/auto-ontology), install it with the `odbc` extra
-   (`uv sync --extra odbc`), and note the path of that environment's `python`. Add rdflib, which the demo uses to read
-   ontologies: `uv pip install --python <that python> "rdflib>=7"`.
-2. Optional, macOS with iODBC: build a pyodbc linked against iODBC with `PY=<that python> scripts/build_pyodbc_iodbc.sh`
-   and point `IODBC_PYODBC` at its output.
-3. Run it:
+There are two repositories: NVIDIA's holds the connector, and this one holds the demo and its scripts. Clone them side by side.
+
+1. Get the connector, with its `odbc` extra, and add rdflib, which the demo uses to read ontologies:
+
+   ```bash
+   git clone https://github.com/NVIDIA/auto-ontology
+   cd auto-ontology
+   uv sync --extra odbc
+   uv pip install --python .venv/bin/python "rdflib>=7"
+   cd ..
+   ```
+
+   `uv sync` creates the environment in `.venv`. Below, `<that python>` is the full path of its interpreter, such as
+   `$HOME/git/auto-ontology/.venv/bin/python`, not the system Python it was made from.
+2. Get this repository. The remaining steps run from its folder:
+
+   ```bash
+   git clone https://github.com/OpenLinkSoftware/auto-ontology-odbc-demo
+   cd auto-ontology-odbc-demo
+   ```
+3. macOS with iODBC: build a pyodbc linked against iODBC. It goes into `demo/.pyodbc-iodbc`, where `run_iodbc.sh` looks. To
+   keep it elsewhere, set `OUT` here and `IODBC_PYODBC` to the same folder when running.
+
+   ```bash
+   PY=<that python> scripts/build_pyodbc_iodbc.sh
+   ```
+4. Run it:
 
    ```bash
    ODBC_DEMO_PYTHON=<that python> PORT=8765 ./demo/run_iodbc.sh     # then open http://localhost:8765/
@@ -23,11 +44,20 @@ The connector itself, and its documentation, are in that repository; this reposi
 
    `run_iodbc.sh` sets `ODBC_APP_UNICODE_TYPE=utf16`, the iODBC driver-manager setting the connector deliberately does not
    configure, and the connection policy below. Edit it for unixODBC.
-4. Optional: to offer a locally stored DBA password for sources on localhost, set `ODBC_DEMO_KEYCHAIN_SERVICE` to the
+5. Optional: to offer a locally stored DBA password for sources on localhost, set `ODBC_DEMO_KEYCHAIN_SERVICE` to the
    name of a macOS Keychain item (account = your user name). It is off by default, is read on the server, never reaches
    the page, and is never used for another host.
 
 Tests: `<that python> -m pytest demo/tests -q`.
+
+### If a DSN does not connect (iODBC)
+
+Seen on macOS with iODBC 3.52.16 and OpenLink's Unicode drivers:
+
+- **`01S00 Invalid connection string attribute`:** the DSN has `WideAsUTF16 = No`. Under **Show more connection options**, add
+  `WideAsUTF16=Yes` to the extra driver attributes.
+- **`RPC: Unknown host`, or no tables where there are some:** the driver did not get the settings of a System DSN. Use a User
+  DSN, or start the demo with `ODBCINI=/Library/ODBC/odbc.ini`. That file's `[ODBC]` section then applies too, including `Trace`.
 
 ### Connection policy
 
